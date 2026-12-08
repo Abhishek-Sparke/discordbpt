@@ -346,8 +346,11 @@ function createWebHandler({
         return;
       }
 
-      // Serve static files safely from publicDir
-      const relativePath = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
+      // Serve static files safely from publicDir (SPA routes / and /dashboard serve index.html)
+      const relativePath =
+        pathname === '/' || pathname === '/dashboard' || pathname === '/dashboard/'
+          ? 'index.html'
+          : pathname.replace(/^\/+/, '');
       const resolvedPath = path.resolve(publicDir, relativePath);
       const resolvedPublicRoot = path.resolve(publicDir);
       if (

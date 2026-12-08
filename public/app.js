@@ -1,4 +1,62 @@
+const COMMANDS_CATALOG = [
+  {
+    name: '/link',
+    scope: 'Server & DM',
+    desc: 'Link your Discord account to enable PC game, VC, and message tracking and open quick-action buttons.',
+    usage: '/link [gamertag]',
+  },
+  {
+    name: '/status',
+    scope: 'Server & DM',
+    desc: 'Show live online status, active PC game, current voice channel, custom status, and tracked messages.',
+    usage: '/status [user]',
+  },
+  {
+    name: '/recent',
+    scope: 'Server & DM',
+    desc: 'Show unique recently played PC games with total duration, session count, and date & time.',
+    usage: '/recent [user]',
+  },
+  {
+    name: '/rotation',
+    scope: 'Server & DM',
+    desc: 'Show mostly repetitive PC games ranked by session count and total time over a lookback window.',
+    usage: '/rotation [user] [days]',
+  },
+  {
+    name: '/hours',
+    scope: 'Server & DM',
+    desc: 'Show highest PC gaming hours played per game alongside the top PC gamers leaderboard.',
+    usage: '/hours [user]',
+  },
+  {
+    name: '/recvc',
+    scope: 'Server & DM',
+    desc: 'Show recent voice channel names, visit counts, total time spent, and timestamps.',
+    usage: '/recvc [user]',
+  },
+  {
+    name: '/mvc',
+    scope: 'Server & DM',
+    desc: 'Show most visited voice channels and peak VC timings by hour of day.',
+    usage: '/mvc [user] [server]',
+  },
+  {
+    name: '/topmsg',
+    scope: 'Server & DM',
+    desc: 'Show your tracked message count and the linked players message leaderboard.',
+    usage: '/topmsg [user]',
+  },
+  {
+    name: '/unlink',
+    scope: 'Server & DM',
+    desc: 'Pause tracking and unlink your Discord account, with an option to clear stored history.',
+    usage: '/unlink [clear_data]',
+  },
+];
+
 const state = {
+  route: 'home',
   overview: null,
   selectedUserId: null,
   selectedGuildId: '',
@@ -60,6 +118,84 @@ async function fetchJson(url) {
   return res.json();
 }
 
+function setRoute(route, { pushHistory = true } = {}) {
+  const normalized = route === 'dashboard' ? 'dashboard' : 'home';
+  state.route = normalized;
+
+  document.getElementById('view-home').classList.toggle('active', normalized === 'home');
+  document.getElementById('view-dashboard').classList.toggle('active', normalized === 'dashboard');
+
+  for (const btn of document.querySelectorAll('.nav-link[data-route]')) {
+    btn.classList.toggle('active', btn.dataset.route === normalized);
+  }
+
+  if (pushHistory) {
+    const targetPath = normalized === 'dashboard' ? '/dashboard' : '/';
+    if (window.location.pathname !== targetPath) {
+      window.history.pushState({ route: normalized }, '', targetPath);
+    }
+  }
+
+  if (normalized === 'dashboard') {
+    loadSelectedPlayer();
+  }
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+function renderCommandsCatalog() {
+  const grid = document.getElementById('commands-grid');
+  grid.innerHTML = COMMANDS_CATALOG.map(
+    (cmd) => `
+      <article class="cmd-card">
+        <div class="cmd-card-head">
+          <span class="cmd-name">${escapeHtml(cmd.name)}</span>
+          <span class="cmd-scope">${escapeHtml(cmd.scope)}</span>
+        </div>
+        <p class="cmd-desc">${escapeHtml(cmd.desc)}</p>
+        <div class="cmd-usage">Usage: <code>${escapeHtml(cmd.usage)}</code></div>
+      </article>
+    `
+  ).join('');
+}
+
+function renderHomeStatsAndPreview(data) {
+  document.getElementById('home-kpi-players').textContent = data.summary.linkedPlayers.toLocaleString();
+  document.getElementById('home-kpi-active').textContent = data.summary.activeGamersNow.toLocaleString();
+  document.getElementById('home-kpi-hours').textContent = formatHours(data.summary.totalGameSeconds);
+  document.getElementById('home-kpi-vc').textContent = formatDuration(data.summary.totalVcSeconds);
+  document.getElementById('home-kpi-messages').textContent = data.summary.totalMessages.toLocaleString();
+
+  const heroInviteBtn = document.getElementById('hero-invite-btn');
+  const heroOauthBtn = document.getElementById('hero-oauth-btn');
+  if (data.bot.inviteUrl) {
+    heroInviteBtn.href = data.bot.inviteUrl;
+    heroInviteBtn.classList.remove('hidden');
+  }
+  if (data.bot.oauthEnabled && data.bot.oauthLoginUrl) {
+    heroOauthBtn.href = data.bot.oauthLoginUrl;
+    heroOauthBtn.classList.remove('hidden');
+  }
+
+  const featured =
+    data.players.find((p) => p.activeGames.length > 0 || p.activeVc) || data.players[0] || null;
+  if (!featured) return;
+
+  const gameText = featured.activeGames[0]
+    ? `🎮 ${escapeHtml(featured.activeGames[0].gameName)} • <code>${escapeHtml(formatDuration(featured.activeGames[0].durationSeconds))}</code>`
+    : 'No PC game running right now';
+  const vcText = featured.activeVc
+    ? `🔊 ${escapeHtml(featured.activeVc.channelName)} • <code>${escapeHtml(formatDuration(featured.activeVc.durationSeconds))}</code>`
+    : 'Not in a voice channel';
+  const statusLabel = featured.live?.presenceStatus === 'online' ? '🟢 Online' : '⚫ Offline';
+
+  document.getElementById('preview-embed-title').textContent = `Current Activity • ${featured.username}`;
+  document.getElementById('preview-embed-desc').innerHTML =
+    `<strong>Status:</strong> ${statusLabel}<br />` +
+    `<strong>Current PC Game:</strong> ${gameText}<br />` +
+    `<strong>Voice Channel:</strong> ${vcText}<br />` +
+    `<strong>Messages Tracked:</strong> ${featured.messageCount.toLocaleString()}`;
+}
+
 function renderOverview(data) {
   state.overview = data;
 
@@ -89,7 +225,8 @@ function renderOverview(data) {
     oauthBtn.classList.remove('hidden');
   }
 
-  // Update server selector without losing selection
+  renderHomeStatsAndPreview(data);
+
   const guildSelect = document.getElementById('guild-select');
   const currentGuild = state.selectedGuildId;
   guildSelect.innerHTML = '<option value="">All Servers & DMs</option>';
@@ -101,7 +238,6 @@ function renderOverview(data) {
     guildSelect.appendChild(opt);
   }
 
-  // KPI cards
   document.getElementById('kpi-players').textContent = data.summary.linkedPlayers.toLocaleString();
   document.getElementById('kpi-active-gamers').textContent = `${data.summary.activeGamersNow} playing PC right now`;
   document.getElementById('kpi-game-hours').textContent = formatHours(data.summary.totalGameSeconds);
@@ -298,7 +434,6 @@ function renderPlayerDetail(data) {
     </div>
   `;
 
-  // Recent Games
   const recentGamesEl = document.getElementById('recent-games-list');
   recentGamesEl.innerHTML =
     data.recentGames.length > 0
@@ -318,7 +453,6 @@ function renderPlayerDetail(data) {
           .join('')
       : '<div class="empty-state">No PC game sessions recorded yet.</div>';
 
-  // Recent VC
   const recentVcEl = document.getElementById('recent-vc-list');
   recentVcEl.innerHTML =
     data.recentVc.length > 0
@@ -338,7 +472,6 @@ function renderPlayerDetail(data) {
           .join('')
       : '<div class="empty-state">No voice sessions recorded yet.</div>';
 
-  // Rotation
   const rotationEl = document.getElementById('rotation-list');
   rotationEl.innerHTML =
     data.rotation.length > 0
@@ -356,7 +489,6 @@ function renderPlayerDetail(data) {
           .join('')
       : '<div class="empty-state">No games in this rotation window.</div>';
 
-  // Highest Hours bars
   const hoursEl = document.getElementById('hours-bars');
   const maxGameSec = Math.max(1, ...(data.highestHours.map((g) => g.totalSeconds) || [1]));
   hoursEl.innerHTML =
@@ -376,7 +508,6 @@ function renderPlayerDetail(data) {
           .join('')
       : '<div class="empty-state">No PC gaming hours yet.</div>';
 
-  // Most VC Channels
   const mvc = data.mostVc;
   document.getElementById('mvc-summary-badge').textContent = `${mvc.sessionCount} sessions · ${formatDuration(mvc.totalSeconds)}`;
   const mvcChannelsEl = document.getElementById('mvc-channels-list');
@@ -398,7 +529,6 @@ function renderPlayerDetail(data) {
           .join('')
       : '<div class="empty-state">No VC channels recorded yet.</div>';
 
-  // 24h Peak VC Timings chart
   const chartEl = document.getElementById('peak-hours-chart');
   const buckets = mvc.hourBuckets || [];
   const maxHourSec = Math.max(1, ...(buckets.map((b) => b.totalSeconds) || [1]));
@@ -454,14 +584,56 @@ async function refreshAll() {
   try {
     const overview = await fetchJson(`/api/overview?${params.toString()}`);
     renderOverview(overview);
-    await loadSelectedPlayer();
+    if (state.route === 'dashboard') {
+      await loadSelectedPlayer();
+    }
   } catch (err) {
     console.error('Failed to refresh dashboard:', err);
   }
 }
 
 function setupUiEvents() {
-  // Tabs
+  renderCommandsCatalog();
+
+  // Route buttons
+  for (const btn of document.querySelectorAll('[data-route]')) {
+    btn.addEventListener('click', () => {
+      setRoute(btn.dataset.route);
+    });
+  }
+
+  document.getElementById('nav-home-brand').addEventListener('click', (e) => {
+    e.preventDefault();
+    setRoute('home');
+  });
+
+  document.getElementById('hero-dashboard-btn').addEventListener('click', () => {
+    setRoute('dashboard');
+  });
+
+  document.getElementById('feature-open-dash').addEventListener('click', () => {
+    setRoute('dashboard');
+  });
+
+  const scrollToHomeSection = (id) => (e) => {
+    if (state.route !== 'home') {
+      e.preventDefault();
+      setRoute('home');
+      setTimeout(() => {
+        document.getElementById(id)?.scrollIntoView({ behavior: 'smooth' });
+      }, 60);
+    }
+  };
+  document.getElementById('nav-features-link').addEventListener('click', scrollToHomeSection('features'));
+  document.getElementById('nav-commands-link').addEventListener('click', scrollToHomeSection('commands'));
+  document.getElementById('footer-commands-link').addEventListener('click', scrollToHomeSection('commands'));
+
+  window.addEventListener('popstate', () => {
+    const isDash = window.location.pathname.startsWith('/dashboard');
+    setRoute(isDash ? 'dashboard' : 'home', { pushHistory: false });
+  });
+
+  // Dashboard tabs
   for (const tabBtn of document.querySelectorAll('.tab')) {
     tabBtn.addEventListener('click', () => {
       document.querySelectorAll('.tab').forEach((b) => b.classList.remove('active'));
@@ -502,7 +674,6 @@ function setupUiEvents() {
     syncAutoBtn();
   });
 
-  // Check if redirected back from Discord OAuth2 link
   const urlParams = new URLSearchParams(window.location.search);
   const linkedId = urlParams.get('linked');
   if (linkedId) {
@@ -510,7 +681,10 @@ function setupUiEvents() {
     const banner = document.getElementById('linked-banner');
     banner.textContent = 'Discord account linked successfully! Your PC game, VC, and message stats are now live.';
     banner.classList.remove('hidden');
-    window.history.replaceState({}, document.title, '/');
+    setRoute('dashboard', { pushHistory: false });
+    window.history.replaceState({ route: 'dashboard' }, document.title, '/dashboard');
+  } else if (window.location.pathname.startsWith('/dashboard')) {
+    setRoute('dashboard', { pushHistory: false });
   }
 
   state.refreshTimer = setInterval(() => {

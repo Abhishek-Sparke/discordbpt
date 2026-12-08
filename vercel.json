@@ -8,6 +8,10 @@
     {
       "source": "/auth/(.*)",
       "destination": "/api/index.js"
+    },
+    {
+      "source": "/dashboard",
+      "destination": "/index.html"
     }
   ]
 }

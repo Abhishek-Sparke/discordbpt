@@ -312,6 +312,9 @@ test('Web dashboard server serves HTML, overview API, and player stats API', asy
     const html = await htmlRes.text();
     assert.match(html, /Monitor/);
 
+    const dashRes = await fetch(`${base}/dashboard`);
+    assert.equal(dashRes.status, 200);
+
     const healthRes = await fetch(`${base}/api/health`);
     assert.equal(healthRes.status, 200);
     const health = await healthRes.json();
@@ -341,7 +344,13 @@ test('Web dashboard server serves HTML, overview API, and player stats API', asy
 });
 
 test('Vercel serverless handler responds to /api/health', async () => {
+  const prevVercel = process.env.VERCEL;
+  const prevTursoUrl = process.env.TURSO_DATABASE_URL;
+  const prevTursoToken = process.env.TURSO_AUTH_TOKEN;
+
   process.env.VERCEL = '1';
+  process.env.TURSO_DATABASE_URL = '';
+  process.env.TURSO_AUTH_TOKEN = '';
   try {
     let statusCode = 0;
     let bodyText = '';
@@ -363,6 +372,11 @@ test('Vercel serverless handler responds to /api/health', async () => {
     const parsed = JSON.parse(bodyText);
     assert.equal(parsed.ok, true);
   } finally {
-    delete process.env.VERCEL;
+    if (prevVercel === undefined) delete process.env.VERCEL;
+    else process.env.VERCEL = prevVercel;
+    if (prevTursoUrl === undefined) delete process.env.TURSO_DATABASE_URL;
+    else process.env.TURSO_DATABASE_URL = prevTursoUrl;
+    if (prevTursoToken === undefined) delete process.env.TURSO_AUTH_TOKEN;
+    else process.env.TURSO_AUTH_TOKEN = prevTursoToken;
   }
 });
