@@ -320,6 +320,10 @@ test('Web dashboard server serves HTML, overview API, and player stats API', asy
     const serversRes = await fetch(`${base}/servers`);
     assert.equal(serversRes.status, 200);
 
+    const logoRes = await fetch(`${base}/logo.jpg`);
+    assert.equal(logoRes.status, 200);
+    assert.equal(logoRes.headers.get('content-type'), 'image/jpeg');
+
     const loginRes = await fetch(`${base}/auth/login`, { redirect: 'manual' });
     assert.equal(loginRes.status, 302);
     const location = loginRes.headers.get('location') || '';

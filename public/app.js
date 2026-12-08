@@ -312,9 +312,8 @@ function renderOverview(data) {
   const inviteBtn = document.getElementById('invite-btn');
 
   botNameEl.textContent = data.bot.tag ? data.bot.tag.split('#')[0] : 'Monitor';
-  if (data.bot.avatarUrl) {
-    botAvatarEl.innerHTML = `<img src="${escapeHtml(data.bot.avatarUrl)}" alt="Bot avatar" />`;
-  }
+  const botLogo = data.bot.avatarUrl || '/logo.jpg';
+  botAvatarEl.innerHTML = `<img src="${escapeHtml(botLogo)}" alt="Bot avatar" />`;
   statusPill.textContent = data.bot.ready
     ? 'Online'
     : data.bot.cloudMode
