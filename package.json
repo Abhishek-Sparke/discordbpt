@@ -2,7 +2,6 @@
   "name": "discord-gaming-tracker-bot",
   "version": "1.0.0",
   "description": "Discord bot to track PC gaming time, game rotation, highest hours, VC timings, and message counts.",
-  "main": "src/index.js",
   "scripts": {
     "start": "node src/index.js",
     "web": "node src/web/standalone.js",

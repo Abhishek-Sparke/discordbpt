@@ -245,7 +245,11 @@ async function main() {
   await client.login(config.token);
 }
 
-main().catch((err) => {
-  console.error('Fatal startup error:', err);
-  process.exit(1);
-});
+if (process.env.VERCEL) {
+  module.exports = require('../api/index');
+} else {
+  main().catch((err) => {
+    console.error('Fatal startup error:', err);
+    process.exit(1);
+  });
+}
