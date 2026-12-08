@@ -1,7 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
-const { createClient } = require('@libsql/client');
 
 const SCHEMA_STATEMENTS = [
   `CREATE TABLE IF NOT EXISTS linked_users (
@@ -100,6 +99,11 @@ async function openDatabase(targetOrConfig) {
       isLocalFile = true;
     }
   }
+
+  const isRemoteUrl = /^(libsql|https?|wss?):\/\//i.test(url);
+  const { createClient } = isRemoteUrl
+    ? require('@libsql/client/web')
+    : require('@libsql/client');
 
   const db = createClient(authToken ? { url, authToken } : { url });
 
