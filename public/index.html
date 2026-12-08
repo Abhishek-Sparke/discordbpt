@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Monitor • Discord Gaming &amp; Activity Dashboard</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="topbar">
+        <div class="brand">
+          <div class="brand-avatar" id="bot-avatar">M</div>
+          <div>
+            <div class="brand-title-row">
+              <h1 id="bot-name">Monitor</h1>
+              <span class="pill pill-live" id="bot-status-pill">Connecting...</span>
+            </div>
+            <p class="brand-subtitle">PC Gaming Rotation, Voice Timings &amp; Activity Tracker</p>
+          </div>
+        </div>
+
+        <div class="topbar-actions">
+          <label class="select-wrap" for="guild-select">
+            <span class="sr-only">Server Scope</span>
+            <select id="guild-select">
+              <option value="">All Servers &amp; DMs</option>
+            </select>
+          </label>
+          <button class="btn btn-ghost" id="auto-refresh-btn" type="button" title="Toggle 10s live refresh">
+            Live: ON
+          </button>
+          <button class="btn btn-ghost" id="refresh-btn" type="button">Refresh</button>
+          <a class="btn btn-secondary hidden" id="oauth-login-btn" href="/auth/login">Link via Discord</a>
+          <a class="btn btn-primary hidden" id="invite-btn" href="#" target="_blank" rel="noopener noreferrer">
+            Invite Bot
+          </a>
+        </div>
+      </header>
+
+      <div class="toast hidden" id="linked-banner"></div>
+
+      <section class="kpi-grid" aria-label="Summary statistics">
+        <article class="kpi-card">
+          <span class="kpi-label">Linked Players</span>
+          <strong class="kpi-value" id="kpi-players">0</strong>
+          <span class="kpi-sub" id="kpi-active-gamers">0 playing PC right now</span>
+        </article>
+        <article class="kpi-card">
+          <span class="kpi-label">PC Gaming Tracked</span>
+          <strong class="kpi-value" id="kpi-game-hours">0.0 hrs</strong>
+          <span class="kpi-sub" id="kpi-top-game-name">No top game yet</span>
+        </article>
+        <article class="kpi-card">
+          <span class="kpi-label">Voice Channel Time</span>
+          <strong class="kpi-value" id="kpi-vc-time">0m</strong>
+          <span class="kpi-sub" id="kpi-active-vc">0 in VC right now</span>
+        </article>
+        <article class="kpi-card">
+          <span class="kpi-label">Messages Tracked</span>
+          <strong class="kpi-value" id="kpi-messages">0</strong>
+          <span class="kpi-sub">Across linked players</span>
+        </article>
+      </section>
+
+      <main class="dashboard-layout">
+        <aside class="sidebar card">
+          <div class="card-header">
+            <h2>Linked Players</h2>
+            <span class="badge" id="players-count-badge">0</span>
+          </div>
+          <input
+            type="search"
+            id="player-search"
+            class="search-input"
+            placeholder="Search username or tag..."
+            aria-label="Search linked players"
+          />
+          <div class="player-list" id="player-list">
+            <div class="empty-state">No linked players yet. Run <code>/link</code> in Discord!</div>
+          </div>
+        </aside>
+
+        <section class="main-panel">
+          <nav class="tabs" aria-label="Dashboard sections">
+            <button class="tab active" data-tab="overview" type="button">Status &amp; Recent</button>
+            <button class="tab" data-tab="games" type="button">Rotation &amp; Hours</button>
+            <button class="tab" data-tab="voice" type="button">VC &amp; Peak Timings</button>
+            <button class="tab" data-tab="leaderboards" type="button">Leaderboards</button>
+          </nav>
+
+          <div id="player-hero" class="card player-hero">
+            <div class="empty-state">Select a linked player on the left or run <code>/link</code> in Discord to begin tracking.</div>
+          </div>
+
+          <div class="tab-content active" id="tab-overview">
+            <div class="two-col">
+              <section class="card">
+                <div class="card-header">
+                  <h3>Recent PC Games</h3>
+                  <span class="muted">Unique games · date &amp; time</span>
+                </div>
+                <div id="recent-games-list" class="list-stack"></div>
+              </section>
+
+              <section class="card">
+                <div class="card-header">
+                  <h3>Recent Voice Channels</h3>
+                  <span class="muted">Channel · total time · date</span>
+                </div>
+                <div id="recent-vc-list" class="list-stack"></div>
+              </section>
+            </div>
+          </div>
+
+          <div class="tab-content" id="tab-games">
+            <div class="two-col">
+              <section class="card">
+                <div class="card-header">
+                  <h3>Game Rotation</h3>
+                  <select id="rotation-days" class="mini-select" aria-label="Rotation days window">
+                    <option value="7">Last 7 Days</option>
+                    <option value="30" selected>Last 30 Days</option>
+                    <option value="0">All Time</option>
+                  </select>
+                </div>
+                <div id="rotation-list" class="list-stack"></div>
+              </section>
+
+              <section class="card">
+                <div class="card-header">
+                  <h3>Highest Hours Played</h3>
+                  <span class="muted">Personal PC hours</span>
+                </div>
+                <div id="hours-bars" class="bar-stack"></div>
+              </section>
+            </div>
+          </div>
+
+          <div class="tab-content" id="tab-voice">
+            <div class="two-col">
+              <section class="card">
+                <div class="card-header">
+                  <h3>Most Visited VC Channels</h3>
+                  <span class="muted" id="mvc-summary-badge">0 sessions</span>
+                </div>
+                <div id="mvc-channels-list" class="bar-stack"></div>
+              </section>
+
+              <section class="card">
+                <div class="card-header">
+                  <h3>Peak VC Timings (24h)</h3>
+                  <span class="muted">Local server time</span>
+                </div>
+                <div id="peak-hours-chart" class="hour-chart"></div>
+                <div id="peak-hours-top" class="list-stack compact"></div>
+              </section>
+            </div>
+          </div>
+
+          <div class="tab-content" id="tab-leaderboards">
+            <div class="three-col">
+              <section class="card">
+                <div class="card-header">
+                  <h3>Top PC Gamers</h3>
+                  <span class="muted">Total hours</span>
+                </div>
+                <div id="lb-gamers" class="list-stack"></div>
+              </section>
+
+              <section class="card">
+                <div class="card-header">
+                  <h3>Top PC Games</h3>
+                  <span class="muted">Server total</span>
+                </div>
+                <div id="lb-games" class="list-stack"></div>
+              </section>
+
+              <section class="card">
+                <div class="card-header">
+                  <h3>Most Messages Sent</h3>
+                  <span class="muted">Linked players</span>
+                </div>
+                <div id="lb-messages" class="list-stack"></div>
+              </section>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <script src="/app.js"></script>
+  </body>
+</html>

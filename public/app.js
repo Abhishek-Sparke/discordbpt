@@ -1,0 +1,522 @@
+const state = {
+  overview: null,
+  selectedUserId: null,
+  selectedGuildId: '',
+  rotationDays: 30,
+  search: '',
+  autoRefresh: true,
+  refreshTimer: null,
+};
+
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function formatDuration(totalSeconds) {
+  const safe = Math.max(0, Math.floor(totalSeconds || 0));
+  const h = Math.floor(safe / 3600);
+  const m = Math.floor((safe % 3600) / 60);
+  const s = safe % 60;
+  if (h > 0) return `${h}h ${m}m`;
+  if (m > 0) return `${m}m ${s}s`;
+  return `${s}s`;
+}
+
+function formatHours(totalSeconds) {
+  return `${(Math.max(0, totalSeconds || 0) / 3600).toFixed(1)} hrs`;
+}
+
+function formatDateTime(epochMs) {
+  if (!epochMs) return 'Never';
+  return new Date(epochMs).toLocaleString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+  });
+}
+
+function formatHourRange(hour24) {
+  const fmt = (h) => {
+    const norm = ((h % 24) + 24) % 24;
+    const suffix = norm >= 12 ? 'PM' : 'AM';
+    const h12 = norm % 12 === 0 ? 12 : norm % 12;
+    return `${h12}:00 ${suffix}`;
+  };
+  return `${fmt(hour24)} - ${fmt(hour24 + 1)}`;
+}
+
+async function fetchJson(url) {
+  const res = await fetch(url, { cache: 'no-store' });
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
+function renderOverview(data) {
+  state.overview = data;
+
+  const botNameEl = document.getElementById('bot-name');
+  const botAvatarEl = document.getElementById('bot-avatar');
+  const statusPill = document.getElementById('bot-status-pill');
+  const inviteBtn = document.getElementById('invite-btn');
+  const oauthBtn = document.getElementById('oauth-login-btn');
+
+  botNameEl.textContent = data.bot.tag ? data.bot.tag.split('#')[0] : 'Monitor';
+  if (data.bot.avatarUrl) {
+    botAvatarEl.innerHTML = `<img src="${escapeHtml(data.bot.avatarUrl)}" alt="Bot avatar" />`;
+  }
+  statusPill.textContent = data.bot.ready
+    ? 'Online'
+    : data.bot.cloudMode
+      ? 'Cloud Sync'
+      : 'Offline';
+  statusPill.classList.toggle('online', Boolean(data.bot.ready || data.bot.cloudMode));
+
+  if (data.bot.inviteUrl) {
+    inviteBtn.href = data.bot.inviteUrl;
+    inviteBtn.classList.remove('hidden');
+  }
+  if (data.bot.oauthEnabled && data.bot.oauthLoginUrl) {
+    oauthBtn.href = data.bot.oauthLoginUrl;
+    oauthBtn.classList.remove('hidden');
+  }
+
+  // Update server selector without losing selection
+  const guildSelect = document.getElementById('guild-select');
+  const currentGuild = state.selectedGuildId;
+  guildSelect.innerHTML = '<option value="">All Servers & DMs</option>';
+  for (const g of data.bot.guilds || []) {
+    const opt = document.createElement('option');
+    opt.value = g.id;
+    opt.textContent = `${g.name} (${g.memberCount})`;
+    if (g.id === currentGuild) opt.selected = true;
+    guildSelect.appendChild(opt);
+  }
+
+  // KPI cards
+  document.getElementById('kpi-players').textContent = data.summary.linkedPlayers.toLocaleString();
+  document.getElementById('kpi-active-gamers').textContent = `${data.summary.activeGamersNow} playing PC right now`;
+  document.getElementById('kpi-game-hours').textContent = formatHours(data.summary.totalGameSeconds);
+  document.getElementById('kpi-top-game-name').textContent = data.topGames[0]
+    ? `Top: ${data.topGames[0].gameName} (${formatHours(data.topGames[0].totalSeconds)})`
+    : 'No PC games tracked yet';
+  document.getElementById('kpi-vc-time').textContent = formatDuration(data.summary.totalVcSeconds);
+  document.getElementById('kpi-active-vc').textContent = `${data.summary.activeVcNow} in VC right now`;
+  document.getElementById('kpi-messages').textContent = data.summary.totalMessages.toLocaleString();
+
+  renderPlayersList();
+  renderLeaderboards(data);
+}
+
+function renderPlayersList() {
+  const listEl = document.getElementById('player-list');
+  const badgeEl = document.getElementById('players-count-badge');
+  const players = state.overview?.players || [];
+  const query = state.search.trim().toLowerCase();
+
+  const filtered = players.filter((p) => {
+    if (!query) return true;
+    return (
+      p.username.toLowerCase().includes(query) ||
+      p.displayName.toLowerCase().includes(query) ||
+      (p.gamerTag && p.gamerTag.toLowerCase().includes(query))
+    );
+  });
+
+  badgeEl.textContent = String(filtered.length);
+
+  if (filtered.length === 0) {
+    listEl.innerHTML = '<div class="empty-state">No matching linked players. Run <code>/link</code> in Discord!</div>';
+    return;
+  }
+
+  if (!state.selectedUserId || !players.some((p) => p.userId === state.selectedUserId)) {
+    state.selectedUserId = filtered[0].userId;
+  }
+
+  listEl.innerHTML = filtered
+    .map((p) => {
+      const isSelected = p.userId === state.selectedUserId;
+      const status = p.live?.presenceStatus || 'offline';
+      const avatar = p.live?.avatarUrl
+        ? `<img src="${escapeHtml(p.live.avatarUrl)}" alt="" />`
+        : escapeHtml((p.displayName || p.username).slice(0, 2).toUpperCase());
+
+      let sub = `${p.messageCount.toLocaleString()} msgs`;
+      if (p.activeGames.length > 0) {
+        sub = `🎮 ${p.activeGames[0].gameName}`;
+      } else if (p.activeVc) {
+        sub = `🔊 ${p.activeVc.channelName}`;
+      } else if (p.gamerTag) {
+        sub = `Tag: ${p.gamerTag}`;
+      }
+
+      return `
+        <button class="player-item ${isSelected ? 'active' : ''}" data-user-id="${escapeHtml(p.userId)}" type="button">
+          <div class="avatar-wrap">
+            ${avatar}
+            <span class="status-dot ${escapeHtml(status)}"></span>
+          </div>
+          <div class="player-meta">
+            <div class="player-name">${escapeHtml(p.displayName || p.username)}</div>
+            <div class="player-activity-sub">${escapeHtml(sub)}</div>
+          </div>
+        </button>
+      `;
+    })
+    .join('');
+
+  for (const btn of listEl.querySelectorAll('.player-item')) {
+    btn.addEventListener('click', () => {
+      state.selectedUserId = btn.dataset.userId;
+      renderPlayersList();
+      loadSelectedPlayer();
+    });
+  }
+}
+
+function renderLeaderboards(data) {
+  const gamersEl = document.getElementById('lb-gamers');
+  const gamesEl = document.getElementById('lb-games');
+  const msgEl = document.getElementById('lb-messages');
+
+  gamersEl.innerHTML =
+    data.topGamers.length > 0
+      ? data.topGamers
+          .map(
+            (u, i) => `
+          <div class="list-row">
+            <div class="list-row-main">
+              <div class="list-row-title">${i + 1}. ${escapeHtml(u.displayName || u.username)}</div>
+              <div class="list-row-sub">@${escapeHtml(u.username)}</div>
+            </div>
+            <span class="list-row-metric">${escapeHtml(formatHours(u.totalSeconds))}</span>
+          </div>`
+          )
+          .join('')
+      : '<div class="empty-state">No PC gaming hours yet.</div>';
+
+  gamesEl.innerHTML =
+    data.topGames.length > 0
+      ? data.topGames
+          .map(
+            (g, i) => `
+          <div class="list-row">
+            <div class="list-row-main">
+              <div class="list-row-title">${i + 1}. ${escapeHtml(g.gameName)}</div>
+              <div class="list-row-sub">${g.playerCount} player(s)</div>
+            </div>
+            <span class="list-row-metric">${escapeHtml(formatHours(g.totalSeconds))}</span>
+          </div>`
+          )
+          .join('')
+      : '<div class="empty-state">No PC games tracked yet.</div>';
+
+  msgEl.innerHTML =
+    data.topMessagers.length > 0
+      ? data.topMessagers
+          .map(
+            (m, i) => `
+          <div class="list-row">
+            <div class="list-row-main">
+              <div class="list-row-title">${i + 1}. ${escapeHtml(m.display_name || m.username)}</div>
+              <div class="list-row-sub">Last: ${escapeHtml(formatDateTime(m.last_message_at))}</div>
+            </div>
+            <span class="list-row-metric">${m.message_count.toLocaleString()} msgs</span>
+          </div>`
+          )
+          .join('')
+      : '<div class="empty-state">No messages tracked yet.</div>';
+}
+
+function renderPlayerDetail(data) {
+  const heroEl = document.getElementById('player-hero');
+  const u = data.user;
+  const live = u.live;
+  const snap = data.snapshot;
+
+  const avatar = live?.avatarUrl
+    ? `<img src="${escapeHtml(live.avatarUrl)}" alt="" />`
+    : escapeHtml((u.displayName || u.username).slice(0, 2).toUpperCase());
+
+  const statusText = live?.presenceStatus ? live.presenceStatus.toUpperCase() : 'OFFLINE';
+  const platforms = live?.platforms?.length ? ` (${live.platforms.join(', ')})` : '';
+  const tagPart = u.gamerTag ? ` • Gamer Tag: ${escapeHtml(u.gamerTag)}` : '';
+  const customPart = live?.customStatus ? ` • "${escapeHtml(live.customStatus)}"` : '';
+
+  const activeGame = snap.activeGames[0];
+  const gameTitle = activeGame ? `🎮 ${escapeHtml(activeGame.gameName)}` : 'Idle (No PC Game)';
+  const gameSub = activeGame
+    ? `Playing for ${formatDuration(activeGame.durationSeconds)} • Started ${formatDateTime(activeGame.startedAt)}`
+    : live?.otherActivities?.[0]
+      ? `${live.otherActivities[0].type}: ${live.otherActivities[0].name}`
+      : 'Waiting for PC game activity';
+
+  const activeVc = snap.activeVc;
+  const vcTitle = activeVc ? `🔊 ${escapeHtml(activeVc.channelName)}` : 'Not in Voice';
+  const vcSub = activeVc
+    ? `In VC for ${formatDuration(activeVc.durationSeconds)} • Joined ${formatDateTime(activeVc.startedAt)}`
+    : 'No active voice session';
+
+  heroEl.innerHTML = `
+    <div class="hero-top">
+      <div class="hero-identity">
+        <div class="hero-avatar">${avatar}</div>
+        <div>
+          <h2>${escapeHtml(u.displayName || u.username)}</h2>
+          <div class="hero-sub">@${escapeHtml(u.username)}${tagPart}${customPart}</div>
+        </div>
+      </div>
+      <span class="pill pill-live ${live?.presenceStatus === 'online' ? 'online' : ''}">
+        ${escapeHtml(statusText)}${escapeHtml(platforms)}
+      </span>
+    </div>
+    <div class="hero-grid">
+      <div class="hero-box">
+        <div class="hero-box-label">Current PC Game</div>
+        <div class="hero-box-value">${gameTitle}</div>
+        <div class="hero-box-detail">${escapeHtml(gameSub)}</div>
+      </div>
+      <div class="hero-box">
+        <div class="hero-box-label">Voice Channel</div>
+        <div class="hero-box-value">${vcTitle}</div>
+        <div class="hero-box-detail">${escapeHtml(vcSub)}</div>
+      </div>
+      <div class="hero-box">
+        <div class="hero-box-label">Tracked Messages</div>
+        <div class="hero-box-value">${data.messageStats.message_count.toLocaleString()} messages</div>
+        <div class="hero-box-detail">Last message: ${escapeHtml(formatDateTime(data.messageStats.last_message_at))}</div>
+      </div>
+    </div>
+  `;
+
+  // Recent Games
+  const recentGamesEl = document.getElementById('recent-games-list');
+  recentGamesEl.innerHTML =
+    data.recentGames.length > 0
+      ? data.recentGames
+          .map(
+            (g, i) => `
+          <div class="list-row">
+            <div class="list-row-main">
+              <div class="list-row-title">${i + 1}. ${escapeHtml(g.gameName)} ${g.playCount > 1 ? `(${g.playCount}x)` : ''}</div>
+              <div class="list-row-sub">
+                ${g.isActive ? '<span class="live-tag">Playing now</span> · ' : ''}${escapeHtml(formatDateTime(g.isActive ? g.startedAt : g.endedAt))}
+              </div>
+            </div>
+            <span class="list-row-metric">${escapeHtml(formatDuration(g.totalSeconds))}</span>
+          </div>`
+          )
+          .join('')
+      : '<div class="empty-state">No PC game sessions recorded yet.</div>';
+
+  // Recent VC
+  const recentVcEl = document.getElementById('recent-vc-list');
+  recentVcEl.innerHTML =
+    data.recentVc.length > 0
+      ? data.recentVc
+          .map(
+            (v, i) => `
+          <div class="list-row">
+            <div class="list-row-main">
+              <div class="list-row-title">${i + 1}. ${escapeHtml(v.channelName)} ${v.visitCount > 1 ? `(${v.visitCount}x)` : ''}</div>
+              <div class="list-row-sub">
+                ${v.isActive ? '<span class="live-tag">In VC now</span> · ' : ''}${escapeHtml(formatDateTime(v.isActive ? v.startedAt : v.endedAt))}
+              </div>
+            </div>
+            <span class="list-row-metric">${escapeHtml(formatDuration(v.totalSeconds))}</span>
+          </div>`
+          )
+          .join('')
+      : '<div class="empty-state">No voice sessions recorded yet.</div>';
+
+  // Rotation
+  const rotationEl = document.getElementById('rotation-list');
+  rotationEl.innerHTML =
+    data.rotation.length > 0
+      ? data.rotation
+          .map(
+            (g, i) => `
+          <div class="list-row">
+            <div class="list-row-main">
+              <div class="list-row-title">${i + 1}. ${escapeHtml(g.gameName)}</div>
+              <div class="list-row-sub">${g.playCount} sessions · Last: ${escapeHtml(formatDateTime(g.lastPlayedAt))}</div>
+            </div>
+            <span class="list-row-metric">${escapeHtml(formatDuration(g.totalSeconds))}</span>
+          </div>`
+          )
+          .join('')
+      : '<div class="empty-state">No games in this rotation window.</div>';
+
+  // Highest Hours bars
+  const hoursEl = document.getElementById('hours-bars');
+  const maxGameSec = Math.max(1, ...(data.highestHours.map((g) => g.totalSeconds) || [1]));
+  hoursEl.innerHTML =
+    data.highestHours.length > 0
+      ? data.highestHours
+          .map((g) => {
+            const pct = Math.max(4, Math.round((g.totalSeconds / maxGameSec) * 100));
+            return `
+            <div>
+              <div class="bar-item-head">
+                <strong>${escapeHtml(g.gameName)}</strong>
+                <span>${escapeHtml(formatHours(g.totalSeconds))} (${g.playCount}x)</span>
+              </div>
+              <div class="bar-track"><div class="bar-fill" style="width:${pct}%"></div></div>
+            </div>`;
+          })
+          .join('')
+      : '<div class="empty-state">No PC gaming hours yet.</div>';
+
+  // Most VC Channels
+  const mvc = data.mostVc;
+  document.getElementById('mvc-summary-badge').textContent = `${mvc.sessionCount} sessions · ${formatDuration(mvc.totalSeconds)}`;
+  const mvcChannelsEl = document.getElementById('mvc-channels-list');
+  const maxVcSec = Math.max(1, ...(mvc.topChannels.map((c) => c.totalSeconds) || [1]));
+  mvcChannelsEl.innerHTML =
+    mvc.topChannels.length > 0
+      ? mvc.topChannels
+          .map((c) => {
+            const pct = Math.max(4, Math.round((c.totalSeconds / maxVcSec) * 100));
+            return `
+            <div>
+              <div class="bar-item-head">
+                <strong>${escapeHtml(c.channelName)}</strong>
+                <span>${escapeHtml(formatDuration(c.totalSeconds))} (${c.visitCount} visits)</span>
+              </div>
+              <div class="bar-track"><div class="bar-fill" style="width:${pct}%"></div></div>
+            </div>`;
+          })
+          .join('')
+      : '<div class="empty-state">No VC channels recorded yet.</div>';
+
+  // 24h Peak VC Timings chart
+  const chartEl = document.getElementById('peak-hours-chart');
+  const buckets = mvc.hourBuckets || [];
+  const maxHourSec = Math.max(1, ...(buckets.map((b) => b.totalSeconds) || [1]));
+  chartEl.innerHTML = buckets
+    .map((b) => {
+      const hasData = b.totalSeconds > 0;
+      const heightPct = hasData ? Math.max(10, Math.round((b.totalSeconds / maxHourSec) * 100)) : 4;
+      const title = `${formatHourRange(b.hour)}: ${formatDuration(b.totalSeconds)} (${b.sessionCount} sessions)`;
+      return `
+        <div class="hour-col" title="${escapeHtml(title)}">
+          <div class="hour-bar ${hasData ? '' : 'empty'}" style="height:${heightPct}%"></div>
+          <span class="hour-label">${b.hour % 3 === 0 ? b.hour : ''}</span>
+        </div>`;
+    })
+    .join('');
+
+  const topPeakEl = document.getElementById('peak-hours-top');
+  topPeakEl.innerHTML =
+    mvc.peakHours.length > 0
+      ? mvc.peakHours
+          .slice(0, 4)
+          .map(
+            (h, i) => `
+          <div class="list-row">
+            <div class="list-row-main">
+              <div class="list-row-title">${i + 1}. ${escapeHtml(formatHourRange(h.hour))}</div>
+              <div class="list-row-sub">${h.sessionCount} session(s)</div>
+            </div>
+            <span class="list-row-metric">${escapeHtml(formatDuration(h.totalSeconds))}</span>
+          </div>`
+          )
+          .join('')
+      : '';
+}
+
+async function loadSelectedPlayer() {
+  if (!state.selectedUserId) return;
+  const params = new URLSearchParams({
+    days: String(state.rotationDays),
+  });
+  if (state.selectedGuildId) params.set('guildId', state.selectedGuildId);
+  try {
+    const data = await fetchJson(`/api/player/${encodeURIComponent(state.selectedUserId)}?${params.toString()}`);
+    renderPlayerDetail(data);
+  } catch (err) {
+    console.error('Failed to load player:', err);
+  }
+}
+
+async function refreshAll() {
+  const params = new URLSearchParams();
+  if (state.selectedGuildId) params.set('guildId', state.selectedGuildId);
+  try {
+    const overview = await fetchJson(`/api/overview?${params.toString()}`);
+    renderOverview(overview);
+    await loadSelectedPlayer();
+  } catch (err) {
+    console.error('Failed to refresh dashboard:', err);
+  }
+}
+
+function setupUiEvents() {
+  // Tabs
+  for (const tabBtn of document.querySelectorAll('.tab')) {
+    tabBtn.addEventListener('click', () => {
+      document.querySelectorAll('.tab').forEach((b) => b.classList.remove('active'));
+      document.querySelectorAll('.tab-content').forEach((c) => c.classList.remove('active'));
+      tabBtn.classList.add('active');
+      document.getElementById(`tab-${tabBtn.dataset.tab}`).classList.add('active');
+    });
+  }
+
+  document.getElementById('player-search').addEventListener('input', (e) => {
+    state.search = e.target.value || '';
+    renderPlayersList();
+  });
+
+  document.getElementById('guild-select').addEventListener('change', (e) => {
+    state.selectedGuildId = e.target.value || '';
+    refreshAll();
+  });
+
+  document.getElementById('rotation-days').addEventListener('change', (e) => {
+    state.rotationDays = Number.parseInt(e.target.value, 10);
+    loadSelectedPlayer();
+  });
+
+  document.getElementById('refresh-btn').addEventListener('click', () => {
+    refreshAll();
+  });
+
+  const autoBtn = document.getElementById('auto-refresh-btn');
+  const syncAutoBtn = () => {
+    autoBtn.textContent = state.autoRefresh ? 'Live: ON' : 'Live: OFF';
+    autoBtn.classList.toggle('active-live', state.autoRefresh);
+  };
+  syncAutoBtn();
+
+  autoBtn.addEventListener('click', () => {
+    state.autoRefresh = !state.autoRefresh;
+    syncAutoBtn();
+  });
+
+  // Check if redirected back from Discord OAuth2 link
+  const urlParams = new URLSearchParams(window.location.search);
+  const linkedId = urlParams.get('linked');
+  if (linkedId) {
+    state.selectedUserId = linkedId;
+    const banner = document.getElementById('linked-banner');
+    banner.textContent = 'Discord account linked successfully! Your PC game, VC, and message stats are now live.';
+    banner.classList.remove('hidden');
+    window.history.replaceState({}, document.title, '/');
+  }
+
+  state.refreshTimer = setInterval(() => {
+    if (state.autoRefresh) refreshAll();
+  }, 10000);
+}
+
+setupUiEvents();
+refreshAll();
