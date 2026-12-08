@@ -23,11 +23,17 @@
           <button class="nav-link active" data-route="home" type="button">Home</button>
           <a class="nav-link" href="#features" id="nav-features-link">Features</a>
           <a class="nav-link" href="#commands" id="nav-commands-link">Commands</a>
+          <button class="nav-link" data-route="servers" type="button">My Servers</button>
           <button class="nav-link" data-route="dashboard" type="button">Dashboard</button>
         </nav>
 
         <div class="nav-cta">
-          <a class="btn btn-secondary hidden" id="oauth-login-btn" href="/auth/login">Login with Discord</a>
+          <div class="user-chip hidden" id="nav-user-chip">
+            <img class="user-chip-avatar hidden" id="nav-user-avatar" src="" alt="" />
+            <span id="nav-user-name">User</span>
+            <a class="chip-logout" href="/auth/logout" title="Log out">Log out</a>
+          </div>
+          <a class="btn btn-secondary" id="oauth-login-btn" href="/auth/login">Login with Discord</a>
           <a class="btn btn-primary hidden" id="invite-btn" href="#" target="_blank" rel="noopener noreferrer">
             Add to Discord
           </a>
@@ -63,8 +69,8 @@
               <button class="btn btn-surface btn-lg" id="hero-dashboard-btn" type="button">
                 Open Live Dashboard
               </button>
-              <a class="btn btn-secondary btn-lg hidden" id="hero-oauth-btn" href="/auth/login">
-                Link Discord Account
+              <a class="btn btn-secondary btn-lg" id="hero-oauth-btn" href="/auth/login">
+                Login with Discord
               </a>
             </div>
             <div class="hero-footnote">
@@ -246,6 +252,28 @@
       </section>
     </div>
 
+    <!-- ==================== MY SERVERS VIEW ==================== -->
+    <div id="view-servers" class="page-view">
+      <div class="container dashboard-shell">
+        <div class="dashboard-toolbar card">
+          <div class="toolbar-left">
+            <h2>Your Discord Servers</h2>
+            <span class="muted">Log in with Discord to select a server and add Monitor in one click</span>
+          </div>
+          <div class="toolbar-actions">
+            <a class="btn btn-secondary" id="servers-login-btn" href="/auth/login">Login with Discord</a>
+            <a class="btn btn-primary hidden" id="servers-generic-invite" href="#" target="_blank" rel="noopener noreferrer">
+              Add to Another Server
+            </a>
+          </div>
+        </div>
+
+        <div id="servers-grid" class="servers-grid">
+          <div class="card empty-state">Loading your servers...</div>
+        </div>
+      </div>
+    </div>
+
     <!-- ==================== INTERACTIVE DASHBOARD VIEW ==================== -->
     <div id="view-dashboard" class="page-view">
       <div class="container dashboard-shell">
@@ -425,6 +453,7 @@
         <span><strong>Monitor</strong> • Discord PC Gaming &amp; Voice Tracker</span>
         <div class="footer-links">
           <button class="footer-link-btn" data-route="home" type="button">Home</button>
+          <button class="footer-link-btn" data-route="servers" type="button">My Servers</button>
           <button class="footer-link-btn" data-route="dashboard" type="button">Dashboard</button>
           <a href="#commands" id="footer-commands-link">Commands</a>
         </div>

@@ -126,14 +126,42 @@ async function main() {
     partials: [Partials.Channel],
   });
 
+  async function syncKnownGuild(guild) {
+    await store.upsertKnownGuild({
+      guildId: guild.id,
+      name: guild.name,
+      iconUrl: guild.iconURL({ size: 128 }) || null,
+      memberCount: guild.memberCount || 0,
+    });
+  }
+
   client.once(Events.ClientReady, async (readyClient) => {
     console.log(`Logged in as ${readyClient.user.tag}`);
     try {
+      for (const guild of readyClient.guilds.cache.values()) {
+        await syncKnownGuild(guild);
+      }
       await seedActivePresences(readyClient, store);
       await seedActiveVoiceStates(readyClient, store);
       console.log('Active PC game and VC sessions seeded.');
     } catch (err) {
       console.error('Error seeding active sessions:', err);
+    }
+  });
+
+  client.on(Events.GuildCreate, async (guild) => {
+    try {
+      await syncKnownGuild(guild);
+    } catch (err) {
+      console.error('GuildCreate sync error:', err);
+    }
+  });
+
+  client.on(Events.GuildDelete, async (guild) => {
+    try {
+      await store.deleteKnownGuild(guild.id);
+    } catch (err) {
+      console.error('GuildDelete sync error:', err);
     }
   });
 

@@ -296,10 +296,11 @@ test('Web dashboard server serves HTML, overview API, and player stats API', asy
     now: now - 300000,
   });
   await store.incrementMessageCount({ guildId: 'g1', userId: 'u9', now });
+  await store.upsertKnownGuild({ guildId: 'g1', name: 'Test Squad', memberCount: 12, now });
 
   const web = await startWebServer({
     store,
-    config: { clientId: '12345', clientSecret: '', oauthRedirectUri: '', webPort: 0 },
+    config: { clientId: '12345', clientSecret: 'secret123', oauthRedirectUri: '', webPort: 0 },
     client: null,
     port: 0,
   });
@@ -315,6 +316,19 @@ test('Web dashboard server serves HTML, overview API, and player stats API', asy
     const dashRes = await fetch(`${base}/dashboard`);
     assert.equal(dashRes.status, 200);
 
+    const serversRes = await fetch(`${base}/servers`);
+    assert.equal(serversRes.status, 200);
+
+    const loginRes = await fetch(`${base}/auth/login`, { redirect: 'manual' });
+    assert.equal(loginRes.status, 302);
+    const location = loginRes.headers.get('location') || '';
+    assert.match(location, /discord\.com\/oauth2\/authorize/);
+    assert.match(location, /scope=identify\+guilds/);
+
+    const logoutRes = await fetch(`${base}/auth/logout`, { redirect: 'manual' });
+    assert.equal(logoutRes.status, 302);
+    assert.match(logoutRes.headers.get('set-cookie') || '', /Max-Age=0/);
+
     const healthRes = await fetch(`${base}/api/health`);
     assert.equal(healthRes.status, 200);
     const health = await healthRes.json();
@@ -327,6 +341,8 @@ test('Web dashboard server serves HTML, overview API, and player stats API', asy
     assert.equal(overview.summary.activeGamersNow, 1);
     assert.equal(overview.players[0].username, 'neo');
     assert.equal(overview.players[0].live.avatarUrl, 'https://example.com/neo.png');
+    assert.equal(overview.bot.guilds[0].name, 'Test Squad');
+    assert.equal(overview.auth.loggedIn, false);
 
     const playerRes = await fetch(`${base}/api/player/u9`);
     assert.equal(playerRes.status, 200);

@@ -1124,6 +1124,105 @@ select,
   font-weight: 700;
 }
 
+.toast.error {
+  border-color: rgba(237, 66, 69, 0.48);
+  background: rgba(237, 66, 69, 0.12);
+  color: #ffb4b5;
+}
+
+.user-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px 5px 6px;
+  border-radius: 999px;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.user-chip-avatar {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  object-fit: cover;
+}
+
+.chip-logout {
+  color: var(--muted);
+  text-decoration: none;
+  font-size: 0.78rem;
+  margin-left: 4px;
+  padding-left: 8px;
+  border-left: 1px solid var(--border);
+}
+
+.chip-logout:hover {
+  color: var(--text);
+}
+
+.servers-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.server-card {
+  background: rgba(18, 23, 34, 0.94);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.server-card-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.server-icon {
+  width: 48px;
+  height: 48px;
+  border-radius: 14px;
+  background: #27324a;
+  display: grid;
+  place-items: center;
+  font-weight: 800;
+  font-size: 1.05rem;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.server-icon img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.server-meta {
+  min-width: 0;
+  flex: 1;
+}
+
+.server-name {
+  font-weight: 700;
+  font-size: 0.98rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.server-card-actions {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+}
+
 .site-footer {
   border-top: 1px solid var(--border);
   padding: 18px 0;
@@ -1182,7 +1281,8 @@ select,
   .sidebar {
     position: static;
   }
-  .three-col {
+  .three-col,
+  .servers-grid {
     grid-template-columns: 1fr;
   }
 }
@@ -1195,7 +1295,8 @@ select,
   .commands-grid,
   .two-col,
   .hero-grid,
-  .kpi-grid {
+  .kpi-grid,
+  .servers-grid {
     grid-template-columns: 1fr;
   }
 }

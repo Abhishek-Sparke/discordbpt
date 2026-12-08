@@ -5,6 +5,9 @@ const crypto = require('node:crypto');
 const { ActivityType } = require('discord.js');
 const { extractPcGames } = require('../trackers/pcGameDetector');
 
+const SESSION_COOKIE_NAME = 'monitor_session';
+const SESSION_TTL_SECONDS = 7 * 24 * 60 * 60;
+
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
@@ -31,9 +34,61 @@ function sendJson(res, statusCode, data) {
   res.end(body);
 }
 
-function sendRedirect(res, location) {
-  res.writeHead(302, { Location: location });
+function sendRedirect(res, location, extraHeaders = {}) {
+  res.writeHead(302, { Location: location, ...extraHeaders });
   res.end();
+}
+
+function parseCookies(req) {
+  const header = req.headers?.cookie || '';
+  const result = {};
+  for (const part of header.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx === -1) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    if (key) {
+      result[key] = decodeURIComponent(val);
+    }
+  }
+  return result;
+}
+
+function resolveRedirectUri(req, config) {
+  if (config.oauthRedirectUri) return config.oauthRedirectUri;
+  const proto = String(req.headers['x-forwarded-proto'] || 'http').split(',')[0].trim();
+  const host = String(
+    req.headers['x-forwarded-host'] || req.headers.host || `localhost:${config.webPort || 3000}`
+  )
+    .split(',')[0]
+    .trim();
+  return `${proto}://${host}/auth/callback`;
+}
+
+function buildBotInviteUrl(clientId, guildId = null) {
+  if (!clientId) return null;
+  const params = new URLSearchParams({
+    client_id: clientId,
+    permissions: '274877975552',
+    scope: 'bot applications.commands',
+  });
+  if (guildId) {
+    params.set('guild_id', guildId);
+    params.set('disable_guild_select', 'false');
+  }
+  return `https://discord.com/oauth2/authorize?${params.toString()}`;
+}
+
+function hasManagePermission(guild) {
+  if (guild.owner) return true;
+  try {
+    const perms = BigInt(guild.permissions || '0');
+    const MANAGE_GUILD = 0x20n;
+    const ADMINISTRATOR = 0x8n;
+    return (perms & MANAGE_GUILD) !== 0n || (perms & ADMINISTRATOR) !== 0n;
+  } catch {
+    return false;
+  }
 }
 
 function getLiveDiscordState(client, userId, guildId = null) {
@@ -101,16 +156,6 @@ function getLiveDiscordState(client, userId, guildId = null) {
   };
 }
 
-function buildBotInviteUrl(clientId) {
-  if (!clientId) return null;
-  const params = new URLSearchParams({
-    client_id: clientId,
-    permissions: '274877975552',
-    scope: 'bot applications.commands',
-  });
-  return `https://discord.com/oauth2/authorize?${params.toString()}`;
-}
-
 /**
  * Creates the HTTP request handler for the Monitor web dashboard & JSON API.
  */
@@ -120,30 +165,48 @@ function createWebHandler({
   client = null,
   publicDir = path.resolve(__dirname, '../../public'),
 }) {
-  function signOauthState() {
-    const issuedAt = Date.now().toString(36);
-    const nonce = crypto.randomBytes(8).toString('hex');
-    const payload = `${issuedAt}.${nonce}`;
-    const sig = crypto
-      .createHmac('sha256', config.clientSecret || 'dev-secret')
-      .update(payload)
-      .digest('hex');
-    return `${payload}.${sig}`;
+  const hmacSecret = config.clientSecret || config.token || 'dev-monitor-secret';
+
+  function signToken(payloadObj) {
+    const body = Buffer.from(JSON.stringify(payloadObj), 'utf8').toString('base64url');
+    const sig = crypto.createHmac('sha256', hmacSecret).update(body).digest('base64url');
+    return `${body}.${sig}`;
   }
 
-  function verifyOauthState(state) {
-    if (!state || typeof state !== 'string') return false;
-    const parts = state.split('.');
-    if (parts.length !== 3) return false;
-    const [issuedAtStr, nonce, sig] = parts;
-    const issuedAt = Number.parseInt(issuedAtStr, 36);
-    if (!Number.isFinite(issuedAt) || Date.now() - issuedAt > 10 * 60 * 1000) return false;
-    const expected = crypto
-      .createHmac('sha256', config.clientSecret || 'dev-secret')
-      .update(`${issuedAtStr}.${nonce}`)
-      .digest('hex');
-    if (sig.length !== expected.length) return false;
-    return crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected));
+  function verifyToken(token) {
+    if (!token || typeof token !== 'string') return null;
+    const dot = token.indexOf('.');
+    if (dot <= 0) return null;
+    const body = token.slice(0, dot);
+    const sig = token.slice(dot + 1);
+    const expected = crypto.createHmac('sha256', hmacSecret).update(body).digest('base64url');
+    if (sig.length !== expected.length) return null;
+    if (!crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) return null;
+    try {
+      const parsed = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'));
+      if (parsed.exp && Date.now() > parsed.exp) return null;
+      return parsed;
+    } catch {
+      return null;
+    }
+  }
+
+  function readSession(req) {
+    const cookies = parseCookies(req);
+    return verifyToken(cookies[SESSION_COOKIE_NAME]);
+  }
+
+  function buildSessionCookie(req, value, maxAge = SESSION_TTL_SECONDS) {
+    const isHttps = String(req.headers['x-forwarded-proto'] || '').includes('https');
+    const parts = [
+      `${SESSION_COOKIE_NAME}=${encodeURIComponent(value)}`,
+      'Path=/',
+      'HttpOnly',
+      'SameSite=Lax',
+      `Max-Age=${maxAge}`,
+    ];
+    if (isHttps) parts.push('Secure');
+    return parts.join('; ');
   }
 
   function buildFallbackLiveState(player) {
@@ -182,16 +245,28 @@ function createWebHandler({
 
       if (pathname === '/api/overview') {
         const guildIdParam = (reqUrl.searchParams.get('guildId') || '').trim() || null;
-        const overview = await store.getDashboardOverview({ guildId: guildIdParam });
-        const oauthEnabled = Boolean(config.clientId && config.clientSecret && config.oauthRedirectUri);
+        const [overview, knownGuilds] = await Promise.all([
+          store.getDashboardOverview({ guildId: guildIdParam }),
+          store.listKnownGuilds(),
+        ]);
 
-        const guilds = client?.guilds?.cache
+        const oauthConfigured = Boolean(config.clientId && config.clientSecret);
+        const liveGuilds = client?.guilds?.cache
           ? Array.from(client.guilds.cache.values()).map((g) => ({
               id: g.id,
               name: g.name,
+              iconUrl: g.iconURL({ size: 128 }) || null,
               memberCount: g.memberCount,
             }))
-          : [];
+          : knownGuilds;
+
+        const installedGuildIds = new Set(liveGuilds.map((g) => g.id));
+        const session = readSession(req);
+        const sessionServers = (session?.servers || []).map((g) => ({
+          ...g,
+          botInstalled: installedGuildIds.has(g.id),
+          inviteUrl: buildBotInviteUrl(config.clientId, g.id),
+        }));
 
         const enrichedPlayers = overview.players.map((player) => ({
           ...player,
@@ -205,9 +280,14 @@ function createWebHandler({
             ready: Boolean(client && client.isReady && client.isReady()),
             cloudMode: Boolean(config.tursoUrl && !client),
             inviteUrl: buildBotInviteUrl(config.clientId),
-            oauthEnabled,
-            oauthLoginUrl: oauthEnabled ? '/auth/login' : null,
-            guilds,
+            oauthConfigured,
+            oauthLoginUrl: '/auth/login',
+            guilds: liveGuilds,
+          },
+          auth: {
+            loggedIn: Boolean(session?.user),
+            user: session?.user || null,
+            servers: sessionServers,
           },
           ...overview,
           players: enrichedPlayers,
@@ -273,19 +353,23 @@ function createWebHandler({
       }
 
       if (pathname === '/auth/login') {
-        if (!config.clientId || !config.clientSecret || !config.oauthRedirectUri) {
-          sendJson(res, 501, {
-            error: 'Discord OAuth2 is not configured. Set CLIENT_SECRET and OAUTH_REDIRECT_URI in .env.',
-          });
+        if (!config.clientId || !config.clientSecret) {
+          sendRedirect(res, '/?auth_error=oauth_unconfigured');
           return;
         }
 
-        const state = signOauthState();
+        const redirectUri = resolveRedirectUri(req, config);
+        const state = signToken({
+          nonce: crypto.randomBytes(10).toString('hex'),
+          redirectUri,
+          exp: Date.now() + 10 * 60 * 1000,
+        });
+
         const params = new URLSearchParams({
           client_id: config.clientId,
           response_type: 'code',
-          redirect_uri: config.oauthRedirectUri,
-          scope: 'identify',
+          redirect_uri: redirectUri,
+          scope: 'identify guilds',
           state,
         });
         sendRedirect(res, `https://discord.com/oauth2/authorize?${params.toString()}`);
@@ -293,18 +377,19 @@ function createWebHandler({
       }
 
       if (pathname === '/auth/callback') {
-        if (!config.clientId || !config.clientSecret || !config.oauthRedirectUri) {
-          sendJson(res, 501, { error: 'Discord OAuth2 is not configured.' });
+        if (!config.clientId || !config.clientSecret) {
+          sendRedirect(res, '/?auth_error=oauth_unconfigured');
           return;
         }
 
         const code = reqUrl.searchParams.get('code');
-        const state = reqUrl.searchParams.get('state');
-        if (!code || !verifyOauthState(state)) {
-          sendJson(res, 400, { error: 'Invalid or expired OAuth2 state.' });
+        const statePayload = verifyToken(reqUrl.searchParams.get('state'));
+        if (!code || !statePayload) {
+          sendRedirect(res, '/?auth_error=invalid_state');
           return;
         }
 
+        const redirectUri = statePayload.redirectUri || resolveRedirectUri(req, config);
         const tokenRes = await fetch('https://discord.com/api/oauth2/token', {
           method: 'POST',
           headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -313,24 +398,28 @@ function createWebHandler({
             client_secret: config.clientSecret,
             grant_type: 'authorization_code',
             code,
-            redirect_uri: config.oauthRedirectUri,
+            redirect_uri: redirectUri,
           }),
         });
         if (!tokenRes.ok) {
-          sendJson(res, 502, { error: 'Failed to exchange Discord OAuth2 code.' });
+          sendRedirect(res, '/?auth_error=token_exchange_failed');
           return;
         }
 
         const tokenData = await tokenRes.json();
-        const userRes = await fetch('https://discord.com/api/users/@me', {
-          headers: { Authorization: `Bearer ${tokenData.access_token}` },
-        });
+        const authHeaders = { Authorization: `Bearer ${tokenData.access_token}` };
+        const [userRes, guildsRes] = await Promise.all([
+          fetch('https://discord.com/api/users/@me', { headers: authHeaders }),
+          fetch('https://discord.com/api/users/@me/guilds', { headers: authHeaders }),
+        ]);
+
         if (!userRes.ok) {
-          sendJson(res, 502, { error: 'Failed to fetch Discord user profile.' });
+          sendRedirect(res, '/?auth_error=user_fetch_failed');
           return;
         }
 
         const discordUser = await userRes.json();
+        const rawGuilds = guildsRes.ok ? await guildsRes.json() : [];
         const avatarUrl = discordUser.avatar
           ? `https://cdn.discordapp.com/avatars/${discordUser.id}/${discordUser.avatar}.png?size=128`
           : null;
@@ -342,15 +431,53 @@ function createWebHandler({
           avatarUrl,
         });
 
-        sendRedirect(res, `/?linked=${encodeURIComponent(discordUser.id)}`);
+        const manageableServers = Array.isArray(rawGuilds)
+          ? rawGuilds
+              .filter(hasManagePermission)
+              .slice(0, 30)
+              .map((g) => ({
+                id: g.id,
+                name: g.name,
+                owner: Boolean(g.owner),
+                iconUrl: g.icon ? `https://cdn.discordapp.com/icons/${g.id}/${g.icon}.png?size=128` : null,
+              }))
+          : [];
+
+        const sessionCookie = buildSessionCookie(
+          req,
+          signToken({
+            user: {
+              userId: discordUser.id,
+              username: discordUser.username,
+              displayName: discordUser.global_name || discordUser.username,
+              avatarUrl,
+            },
+            servers: manageableServers,
+            exp: Date.now() + SESSION_TTL_SECONDS * 1000,
+          })
+        );
+
+        sendRedirect(res, `/servers?linked=${encodeURIComponent(discordUser.id)}`, {
+          'Set-Cookie': sessionCookie,
+        });
         return;
       }
 
-      // Serve static files safely from publicDir (SPA routes / and /dashboard serve index.html)
-      const relativePath =
-        pathname === '/' || pathname === '/dashboard' || pathname === '/dashboard/'
-          ? 'index.html'
-          : pathname.replace(/^\/+/, '');
+      if (pathname === '/auth/logout') {
+        sendRedirect(res, '/', {
+          'Set-Cookie': buildSessionCookie(req, '', 0),
+        });
+        return;
+      }
+
+      // Serve static files safely from publicDir (SPA routes /, /dashboard, /servers serve index.html)
+      const isSpaRoute =
+        pathname === '/' ||
+        pathname === '/dashboard' ||
+        pathname === '/dashboard/' ||
+        pathname === '/servers' ||
+        pathname === '/servers/';
+      const relativePath = isSpaRoute ? 'index.html' : pathname.replace(/^\/+/, '');
       const resolvedPath = path.resolve(publicDir, relativePath);
       const resolvedPublicRoot = path.resolve(publicDir);
       if (

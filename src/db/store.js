@@ -91,6 +91,43 @@ function createStore(db) {
     );
   }
 
+  async function upsertKnownGuild({
+    guildId,
+    name,
+    iconUrl = null,
+    memberCount = 0,
+    now = Date.now(),
+  }) {
+    await run(
+      `INSERT INTO known_guilds (guild_id, name, icon_url, member_count, updated_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(guild_id) DO UPDATE SET
+         name = excluded.name,
+         icon_url = excluded.icon_url,
+         member_count = excluded.member_count,
+         updated_at = excluded.updated_at`,
+      [guildId, name, iconUrl, memberCount, now]
+    );
+  }
+
+  async function deleteKnownGuild(guildId) {
+    await run('DELETE FROM known_guilds WHERE guild_id = ?', [guildId]);
+  }
+
+  async function listKnownGuilds() {
+    const rows = await queryAll(
+      `SELECT guild_id, name, icon_url, member_count, updated_at
+       FROM known_guilds
+       ORDER BY member_count DESC, name ASC`
+    );
+    return rows.map((r) => ({
+      id: r.guild_id,
+      name: r.name,
+      iconUrl: r.icon_url || null,
+      memberCount: Number(r.member_count || 0),
+    }));
+  }
+
   async function isUserLinked(userId) {
     return Boolean(await getLinkedUser(userId));
   }
@@ -889,6 +926,9 @@ function createStore(db) {
     unlinkUser,
     getLinkedUser,
     listLinkedUsers,
+    upsertKnownGuild,
+    deleteKnownGuild,
+    listKnownGuilds,
     isUserLinked,
     syncUserGames,
     switchVcSession,

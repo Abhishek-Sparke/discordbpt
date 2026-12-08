@@ -62,6 +62,13 @@ const SCHEMA_STATEMENTS = [
     last_message_at INTEGER NOT NULL,
     PRIMARY KEY (guild_id, user_id)
   )`,
+  `CREATE TABLE IF NOT EXISTS known_guilds (
+    guild_id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    icon_url TEXT,
+    member_count INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL
+  )`,
 ];
 
 /**

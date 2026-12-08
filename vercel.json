@@ -12,6 +12,10 @@
     {
       "source": "/dashboard",
       "destination": "/index.html"
+    },
+    {
+      "source": "/servers",
+      "destination": "/index.html"
     }
   ]
 }

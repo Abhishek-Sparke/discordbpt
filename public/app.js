@@ -119,10 +119,12 @@ async function fetchJson(url) {
 }
 
 function setRoute(route, { pushHistory = true } = {}) {
-  const normalized = route === 'dashboard' ? 'dashboard' : 'home';
+  const normalized =
+    route === 'dashboard' ? 'dashboard' : route === 'servers' ? 'servers' : 'home';
   state.route = normalized;
 
   document.getElementById('view-home').classList.toggle('active', normalized === 'home');
+  document.getElementById('view-servers').classList.toggle('active', normalized === 'servers');
   document.getElementById('view-dashboard').classList.toggle('active', normalized === 'dashboard');
 
   for (const btn of document.querySelectorAll('.nav-link[data-route]')) {
@@ -130,7 +132,8 @@ function setRoute(route, { pushHistory = true } = {}) {
   }
 
   if (pushHistory) {
-    const targetPath = normalized === 'dashboard' ? '/dashboard' : '/';
+    const targetPath =
+      normalized === 'dashboard' ? '/dashboard' : normalized === 'servers' ? '/servers' : '/';
     if (window.location.pathname !== targetPath) {
       window.history.pushState({ route: normalized }, '', targetPath);
     }
@@ -171,9 +174,12 @@ function renderHomeStatsAndPreview(data) {
     heroInviteBtn.href = data.bot.inviteUrl;
     heroInviteBtn.classList.remove('hidden');
   }
-  if (data.bot.oauthEnabled && data.bot.oauthLoginUrl) {
-    heroOauthBtn.href = data.bot.oauthLoginUrl;
-    heroOauthBtn.classList.remove('hidden');
+  if (data.auth?.loggedIn) {
+    heroOauthBtn.textContent = 'My Servers';
+    heroOauthBtn.href = '/servers';
+  } else {
+    heroOauthBtn.textContent = 'Login with Discord';
+    heroOauthBtn.href = '/auth/login';
   }
 
   const featured =
@@ -196,6 +202,105 @@ function renderHomeStatsAndPreview(data) {
     `<strong>Messages Tracked:</strong> ${featured.messageCount.toLocaleString()}`;
 }
 
+function renderAuthAndServers(data) {
+  const auth = data.auth || { loggedIn: false, user: null, servers: [] };
+  const userChip = document.getElementById('nav-user-chip');
+  const userAvatar = document.getElementById('nav-user-avatar');
+  const userName = document.getElementById('nav-user-name');
+  const oauthBtn = document.getElementById('oauth-login-btn');
+  const serversLoginBtn = document.getElementById('servers-login-btn');
+  const serversGenericInvite = document.getElementById('servers-generic-invite');
+  const serversGrid = document.getElementById('servers-grid');
+
+  if (data.bot.inviteUrl) {
+    serversGenericInvite.href = data.bot.inviteUrl;
+    serversGenericInvite.classList.remove('hidden');
+  }
+
+  if (auth.loggedIn && auth.user) {
+    userChip.classList.remove('hidden');
+    oauthBtn.classList.add('hidden');
+    serversLoginBtn.classList.add('hidden');
+    userName.textContent = auth.user.displayName || auth.user.username;
+    if (auth.user.avatarUrl) {
+      userAvatar.src = auth.user.avatarUrl;
+      userAvatar.classList.remove('hidden');
+    } else {
+      userAvatar.classList.add('hidden');
+    }
+  } else {
+    userChip.classList.add('hidden');
+    oauthBtn.classList.remove('hidden');
+    serversLoginBtn.classList.remove('hidden');
+  }
+
+  if (!auth.loggedIn) {
+    serversGrid.innerHTML = `
+      <div class="card" style="grid-column: 1 / -1;">
+        <h3 style="margin-top:0;">Log in to manage your Discord servers</h3>
+        <p class="muted-lg">
+          Sign in with Discord to see every server where you have <strong>Manage Server</strong> or
+          <strong>Administrator</strong> permissions, check whether Monitor is installed, and add the bot with one click.
+        </p>
+        <div style="display:flex; gap:10px; flex-wrap:wrap;">
+          <a class="btn btn-secondary" href="/auth/login">Login with Discord</a>
+          ${data.bot.inviteUrl ? `<a class="btn btn-primary" href="${escapeHtml(data.bot.inviteUrl)}" target="_blank" rel="noopener noreferrer">Add to Discord Directly</a>` : ''}
+        </div>
+      </div>
+    `;
+    return;
+  }
+
+  if (!auth.servers || auth.servers.length === 0) {
+    serversGrid.innerHTML = `
+      <div class="card" style="grid-column: 1 / -1;">
+        <h3 style="margin-top:0;">No manageable servers found</h3>
+        <p class="muted-lg">
+          You need <strong>Manage Server</strong> or <strong>Administrator</strong> permissions on a Discord server to add Monitor.
+        </p>
+      </div>
+    `;
+    return;
+  }
+
+  serversGrid.innerHTML = auth.servers
+    .map((srv) => {
+      const iconHtml = srv.iconUrl
+        ? `<img src="${escapeHtml(srv.iconUrl)}" alt="" />`
+        : escapeHtml((srv.name || 'S').slice(0, 2).toUpperCase());
+      const badgeClass = srv.botInstalled ? 'pill pill-live online' : 'pill';
+      const badgeLabel = srv.botInstalled ? 'Installed' : 'Not Installed';
+      const actionHtml = srv.botInstalled
+        ? `<button class="btn btn-surface open-server-dash" data-guild-id="${escapeHtml(srv.id)}" type="button">Open Dashboard</button>`
+        : `<a class="btn btn-primary" href="${escapeHtml(srv.inviteUrl)}" target="_blank" rel="noopener noreferrer">Add Monitor</a>`;
+
+      return `
+        <article class="server-card">
+          <div class="server-card-head">
+            <div class="server-icon">${iconHtml}</div>
+            <div class="server-meta">
+              <div class="server-name">${escapeHtml(srv.name)}</div>
+              <div class="muted">${srv.owner ? 'Owner' : 'Manager'}</div>
+            </div>
+          </div>
+          <div class="server-card-actions">
+            <span class="${badgeClass}">${badgeLabel}</span>
+            ${actionHtml}
+          </div>
+        </article>
+      `;
+    })
+    .join('');
+
+  for (const btn of serversGrid.querySelectorAll('.open-server-dash')) {
+    btn.addEventListener('click', () => {
+      state.selectedGuildId = btn.dataset.guildId || '';
+      setRoute('dashboard');
+      refreshAll();
+    });
+  }
+}
+
 function renderOverview(data) {
   state.overview = data;
 
@@ -203,7 +308,6 @@ function renderOverview(data) {
   const botAvatarEl = document.getElementById('bot-avatar');
   const statusPill = document.getElementById('bot-status-pill');
   const inviteBtn = document.getElementById('invite-btn');
-  const oauthBtn = document.getElementById('oauth-login-btn');
 
   botNameEl.textContent = data.bot.tag ? data.bot.tag.split('#')[0] : 'Monitor';
   if (data.bot.avatarUrl) {
@@ -220,11 +324,8 @@ function renderOverview(data) {
     inviteBtn.href = data.bot.inviteUrl;
     inviteBtn.classList.remove('hidden');
   }
-  if (data.bot.oauthEnabled && data.bot.oauthLoginUrl) {
-    oauthBtn.href = data.bot.oauthLoginUrl;
-    oauthBtn.classList.remove('hidden');
-  }
 
+  renderAuthAndServers(data);
   renderHomeStatsAndPreview(data);
 
   const guildSelect = document.getElementById('guild-select');
@@ -628,9 +729,17 @@ function setupUiEvents() {
   document.getElementById('nav-commands-link').addEventListener('click', scrollToHomeSection('commands'));
   document.getElementById('footer-commands-link').addEventListener('click', scrollToHomeSection('commands'));
 
+  document.getElementById('hero-oauth-btn').addEventListener('click', (e) => {
+    if (state.overview?.auth?.loggedIn) {
+      e.preventDefault();
+      setRoute('servers');
+    }
+  });
+
   window.addEventListener('popstate', () => {
-    const isDash = window.location.pathname.startsWith('/dashboard');
-    setRoute(isDash ? 'dashboard' : 'home', { pushHistory: false });
+    const p = window.location.pathname;
+    const target = p.startsWith('/dashboard') ? 'dashboard' : p.startsWith('/servers') ? 'servers' : 'home';
+    setRoute(target, { pushHistory: false });
   });
 
   // Dashboard tabs
@@ -676,15 +785,34 @@ function setupUiEvents() {
 
   const urlParams = new URLSearchParams(window.location.search);
   const linkedId = urlParams.get('linked');
-  if (linkedId) {
-    state.selectedUserId = linkedId;
-    const banner = document.getElementById('linked-banner');
-    banner.textContent = 'Discord account linked successfully! Your PC game, VC, and message stats are now live.';
+  const authError = urlParams.get('auth_error');
+  const banner = document.getElementById('linked-banner');
+
+  if (authError) {
+    const errorMessages = {
+      oauth_unconfigured:
+        'Discord Login needs CLIENT_SECRET set in .env (and your callback URL added under Discord Developer Portal → OAuth2 → Redirects).',
+      invalid_state: 'Discord login session expired. Please click Login with Discord again.',
+      token_exchange_failed:
+        'Discord OAuth2 code exchange failed. Make sure this exact URL + /auth/callback is listed in Discord Developer Portal → OAuth2 → Redirects.',
+      user_fetch_failed: 'Could not read your Discord profile. Please try logging in again.',
+    };
+    banner.textContent = errorMessages[authError] || 'Discord login failed. Please try again.';
+    banner.classList.add('error');
     banner.classList.remove('hidden');
-    setRoute('dashboard', { pushHistory: false });
-    window.history.replaceState({ route: 'dashboard' }, document.title, '/dashboard');
+    window.history.replaceState({ route: 'home' }, document.title, '/');
+  } else if (linkedId) {
+    state.selectedUserId = linkedId;
+    banner.textContent =
+      'Logged in with Discord! Your account is linked—choose a server below to add Monitor or open its dashboard.';
+    banner.classList.remove('error');
+    banner.classList.remove('hidden');
+    setRoute('servers', { pushHistory: false });
+    window.history.replaceState({ route: 'servers' }, document.title, '/servers');
   } else if (window.location.pathname.startsWith('/dashboard')) {
     setRoute('dashboard', { pushHistory: false });
+  } else if (window.location.pathname.startsWith('/servers')) {
+    setRoute('servers', { pushHistory: false });
   }
 
   state.refreshTimer = setInterval(() => {
