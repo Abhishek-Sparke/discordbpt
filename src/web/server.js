@@ -553,7 +553,13 @@ function createWebHandler({
 /**
  * Starts the HTTP dashboard server on the configured port.
  */
-function startWebServer({ store, config, client = null, port = config.webPort, host = '127.0.0.1' }) {
+function startWebServer({
+  store,
+  config,
+  client = null,
+  port = config.webPort,
+  host = process.env.HOST || (process.env.PORT ? '0.0.0.0' : '127.0.0.1'),
+}) {
   const handler = createWebHandler({ store, config, client });
   const server = http.createServer(handler);
 
