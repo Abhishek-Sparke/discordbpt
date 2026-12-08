@@ -182,6 +182,8 @@ function renderHomeStatsAndPreview(data) {
     heroOauthBtn.href = '/auth/login';
   }
 
+  if (!data.auth?.loggedIn) return;
+
   const featured =
     data.players.find((p) => p.activeGames.length > 0 || p.activeVc) || data.players[0] || null;
   if (!featured) return;
@@ -327,6 +329,20 @@ function renderOverview(data) {
 
   renderAuthAndServers(data);
   renderHomeStatsAndPreview(data);
+
+  const authGate = document.getElementById('dashboard-auth-gate');
+  const dashContent = document.getElementById('dashboard-content');
+  const isLoggedIn = Boolean(data.auth?.loggedIn);
+  authGate.classList.toggle('hidden', isLoggedIn);
+  dashContent.classList.toggle('hidden', !isLoggedIn);
+
+  if (!isLoggedIn) {
+    return;
+  }
+
+  if (!state.selectedUserId && data.auth?.user?.userId) {
+    state.selectedUserId = data.auth.user.userId;
+  }
 
   const guildSelect = document.getElementById('guild-select');
   const currentGuild = state.selectedGuildId;
@@ -666,7 +682,7 @@ function renderPlayerDetail(data) {
 }
 
 async function loadSelectedPlayer() {
-  if (!state.selectedUserId) return;
+  if (!state.selectedUserId || !state.overview?.auth?.loggedIn) return;
   const params = new URLSearchParams({
     days: String(state.rotationDays),
   });

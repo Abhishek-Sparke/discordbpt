@@ -1,5 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const { ActivityType } = require('discord.js');
 
 const { openDatabase } = require('../src/db/database');
@@ -11,7 +12,7 @@ const { handleMessageCreate } = require('../src/trackers/messageTracker');
 const { formatDuration, formatHours, formatHourRange } = require('../src/utils/formatters');
 const { buildStatusPayload, buildRecentGamesPayload } = require('../src/utils/views');
 const { commandList } = require('../src/commands');
-const { startWebServer } = require('../src/web/server');
+const { startWebServer, SESSION_COOKIE_NAME } = require('../src/web/server');
 const vercelHandler = require('../api/index');
 
 test('extractPcGames only returns PC Playing activities', () => {
@@ -334,24 +335,53 @@ test('Web dashboard server serves HTML, overview API, and player stats API', asy
     const health = await healthRes.json();
     assert.equal(health.ok, true);
 
-    const overviewRes = await fetch(`${base}/api/overview`);
-    assert.equal(overviewRes.status, 200);
-    const overview = await overviewRes.json();
-    assert.equal(overview.summary.linkedPlayers, 1);
-    assert.equal(overview.summary.activeGamersNow, 1);
-    assert.equal(overview.players[0].username, 'neo');
-    assert.equal(overview.players[0].live.avatarUrl, 'https://example.com/neo.png');
-    assert.equal(overview.bot.guilds[0].name, 'Test Squad');
-    assert.equal(overview.auth.loggedIn, false);
+    // Unauthenticated requests must not expose servers or player profiles
+    const overviewAnonRes = await fetch(`${base}/api/overview`);
+    assert.equal(overviewAnonRes.status, 200);
+    const overviewAnon = await overviewAnonRes.json();
+    assert.equal(overviewAnon.summary.linkedPlayers, 1);
+    assert.equal(overviewAnon.auth.loggedIn, false);
+    assert.equal(overviewAnon.bot.guilds.length, 0);
+    assert.equal(overviewAnon.players.length, 0);
 
-    const playerRes = await fetch(`${base}/api/player/u9`);
+    const playerAnonRes = await fetch(`${base}/api/player/u9`);
+    assert.equal(playerAnonRes.status, 401);
+
+    // Authenticated request with signed session cookie exposes mutual servers & player stats
+    const sessionBody = Buffer.from(
+      JSON.stringify({
+        user: { userId: 'u9', username: 'neo', displayName: 'Neo', avatarUrl: null },
+        servers: [{ id: 'g1', name: 'Test Squad', owner: true, iconUrl: null }],
+        guildIds: ['g1'],
+        exp: Date.now() + 60000,
+      }),
+      'utf8'
+    ).toString('base64url');
+    const sessionSig = crypto.createHmac('sha256', 'secret123').update(sessionBody).digest('base64url');
+    const cookieHeader = `${SESSION_COOKIE_NAME}=${encodeURIComponent(`${sessionBody}.${sessionSig}`)}`;
+
+    const overviewAuthRes = await fetch(`${base}/api/overview`, {
+      headers: { Cookie: cookieHeader },
+    });
+    assert.equal(overviewAuthRes.status, 200);
+    const overviewAuth = await overviewAuthRes.json();
+    assert.equal(overviewAuth.auth.loggedIn, true);
+    assert.equal(overviewAuth.players[0].username, 'neo');
+    assert.equal(overviewAuth.players[0].live.avatarUrl, 'https://example.com/neo.png');
+    assert.equal(overviewAuth.bot.guilds[0].name, 'Test Squad');
+
+    const playerRes = await fetch(`${base}/api/player/u9`, {
+      headers: { Cookie: cookieHeader },
+    });
     assert.equal(playerRes.status, 200);
     const player = await playerRes.json();
     assert.equal(player.user.gamerTag, 'NeoPC');
     assert.equal(player.recentGames[0].gameName, 'Valorant');
     assert.equal(player.messageStats.message_count, 1);
 
-    const missingRes = await fetch(`${base}/api/player/does-not-exist`);
+    const missingRes = await fetch(`${base}/api/player/does-not-exist`, {
+      headers: { Cookie: cookieHeader },
+    });
     assert.equal(missingRes.status, 404);
   } finally {
     await web.close();

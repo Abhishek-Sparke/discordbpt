@@ -277,6 +277,18 @@
     <!-- ==================== INTERACTIVE DASHBOARD VIEW ==================== -->
     <div id="view-dashboard" class="page-view">
       <div class="container dashboard-shell">
+        <div id="dashboard-auth-gate" class="card">
+          <h2 style="margin-top:0;">Log in with Discord to access the Dashboard</h2>
+          <p class="muted-lg">
+            Sign in with your Discord account to view your mutual servers, live PC gaming status,
+            game rotation, voice channel timings, and leaderboards.
+          </p>
+          <div style="display:flex; gap:10px; flex-wrap:wrap;">
+            <a class="btn btn-secondary" href="/auth/login">Login with Discord</a>
+          </div>
+        </div>
+
+        <div id="dashboard-content" class="hidden">
         <div class="dashboard-toolbar card">
           <div class="toolbar-left">
             <h2>Live Analytics Dashboard</h2>
@@ -445,6 +457,7 @@
             </div>
           </section>
         </main>
+        </div>
       </div>
     </div>
 

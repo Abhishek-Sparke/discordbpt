@@ -244,34 +244,53 @@ function createWebHandler({
       }
 
       if (pathname === '/api/overview') {
-        const guildIdParam = (reqUrl.searchParams.get('guildId') || '').trim() || null;
+        const session = readSession(req);
+        const loggedIn = Boolean(session?.user);
+        const guildIdParam = loggedIn
+          ? (reqUrl.searchParams.get('guildId') || '').trim() || null
+          : null;
+
         const [overview, knownGuilds] = await Promise.all([
           store.getDashboardOverview({ guildId: guildIdParam }),
-          store.listKnownGuilds(),
+          loggedIn ? store.listKnownGuilds() : Promise.resolve([]),
         ]);
 
         const oauthConfigured = Boolean(config.clientId && config.clientSecret);
-        const liveGuilds = client?.guilds?.cache
-          ? Array.from(client.guilds.cache.values()).map((g) => ({
-              id: g.id,
-              name: g.name,
-              iconUrl: g.iconURL({ size: 128 }) || null,
-              memberCount: g.memberCount,
+        const allInstalledGuilds = loggedIn
+          ? client?.guilds?.cache
+            ? Array.from(client.guilds.cache.values()).map((g) => ({
+                id: g.id,
+                name: g.name,
+                iconUrl: g.iconURL({ size: 128 }) || null,
+                memberCount: g.memberCount,
+              }))
+            : knownGuilds
+          : [];
+
+        const userGuildIds = new Set(session?.guildIds || []);
+        const visibleGuilds = loggedIn
+          ? userGuildIds.size > 0
+            ? allInstalledGuilds.filter((g) => userGuildIds.has(g.id))
+            : allInstalledGuilds
+          : [];
+
+        const installedGuildIds = new Set(allInstalledGuilds.map((g) => g.id));
+        const sessionServers = loggedIn
+          ? (session?.servers || []).map((g) => ({
+              ...g,
+              botInstalled: installedGuildIds.has(g.id),
+              inviteUrl: buildBotInviteUrl(config.clientId, g.id),
             }))
-          : knownGuilds;
+          : [];
 
-        const installedGuildIds = new Set(liveGuilds.map((g) => g.id));
-        const session = readSession(req);
-        const sessionServers = (session?.servers || []).map((g) => ({
-          ...g,
-          botInstalled: installedGuildIds.has(g.id),
-          inviteUrl: buildBotInviteUrl(config.clientId, g.id),
-        }));
-
-        const enrichedPlayers = overview.players.map((player) => ({
-          ...player,
-          live: getLiveDiscordState(client, player.userId, guildIdParam) || buildFallbackLiveState(player),
-        }));
+        const enrichedPlayers = loggedIn
+          ? overview.players.map((player) => ({
+              ...player,
+              live:
+                getLiveDiscordState(client, player.userId, guildIdParam) ||
+                buildFallbackLiveState(player),
+            }))
+          : [];
 
         sendJson(res, 200, {
           bot: {
@@ -282,20 +301,38 @@ function createWebHandler({
             inviteUrl: buildBotInviteUrl(config.clientId),
             oauthConfigured,
             oauthLoginUrl: '/auth/login',
-            guilds: liveGuilds,
+            guilds: visibleGuilds,
           },
           auth: {
-            loggedIn: Boolean(session?.user),
+            loggedIn,
             user: session?.user || null,
             servers: sessionServers,
           },
-          ...overview,
+          summary: overview.summary,
           players: enrichedPlayers,
+          topGamers: loggedIn ? overview.topGamers : [],
+          topGames: loggedIn ? overview.topGames : [],
+          topMessagers: loggedIn ? overview.topMessagers : [],
+          mostVc: loggedIn
+            ? overview.mostVc
+            : {
+                totalSeconds: overview.summary.totalVcSeconds,
+                sessionCount: 0,
+                topChannels: [],
+                peakHours: [],
+                hourBuckets: [],
+              },
         });
         return;
       }
 
       if (pathname.startsWith('/api/player/')) {
+        const session = readSession(req);
+        if (!session?.user) {
+          sendJson(res, 401, { error: 'Login with Discord required' });
+          return;
+        }
+
         const userId = decodeURIComponent(pathname.slice('/api/player/'.length)).trim();
         if (!userId) {
           sendJson(res, 400, { error: 'Missing userId' });
@@ -443,6 +480,10 @@ function createWebHandler({
               }))
           : [];
 
+        const memberGuildIds = Array.isArray(rawGuilds)
+          ? rawGuilds.map((g) => g.id).slice(0, 100)
+          : [];
+
         const sessionCookie = buildSessionCookie(
           req,
           signToken({
@@ -453,6 +494,7 @@ function createWebHandler({
               avatarUrl,
             },
             servers: manageableServers,
+            guildIds: memberGuildIds,
             exp: Date.now() + SESSION_TTL_SECONDS * 1000,
           })
         );
@@ -535,4 +577,5 @@ function startWebServer({ store, config, client = null, port = config.webPort, h
 module.exports = {
   createWebHandler,
   startWebServer,
+  SESSION_COOKIE_NAME,
 };
