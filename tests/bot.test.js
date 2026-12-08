@@ -335,6 +335,9 @@ test('Web dashboard server serves HTML, overview API, and player stats API', asy
     const health = await healthRes.json();
     assert.equal(health.ok, true);
 
+    const headHealthRes = await fetch(`${base}/api/health`, { method: 'HEAD' });
+    assert.equal(headHealthRes.status, 200);
+
     // Unauthenticated requests must not expose servers or player profiles
     const overviewAnonRes = await fetch(`${base}/api/overview`);
     assert.equal(overviewAnonRes.status, 200);

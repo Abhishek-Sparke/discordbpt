@@ -25,13 +25,13 @@ const ACTIVITY_LABELS = {
   [ActivityType.Competing]: 'Competing',
 };
 
-function sendJson(res, statusCode, data) {
+function sendJson(res, statusCode, data, method = 'GET') {
   const body = JSON.stringify(data);
   res.writeHead(statusCode, {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
   });
-  res.end(body);
+  res.end(method === 'HEAD' ? undefined : body);
 }
 
 function sendRedirect(res, location, extraHeaders = {}) {
@@ -228,18 +228,23 @@ function createWebHandler({
       const reqUrl = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
       const pathname = reqUrl.pathname;
 
-      if (req.method !== 'GET') {
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
         sendJson(res, 405, { error: 'Method not allowed' });
         return;
       }
 
       if (pathname === '/api/health') {
-        sendJson(res, 200, {
-          ok: true,
-          botReady: Boolean(client && client.isReady && client.isReady()),
-          botTag: client?.user?.tag || null,
-          cloudDb: Boolean(config.tursoUrl),
-        });
+        sendJson(
+          res,
+          200,
+          {
+            ok: true,
+            botReady: Boolean(client && client.isReady && client.isReady()),
+            botTag: client?.user?.tag || null,
+            cloudDb: Boolean(config.tursoUrl),
+          },
+          req.method
+        );
         return;
       }
 
@@ -540,6 +545,10 @@ function createWebHandler({
         'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
         'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=300',
       });
+      if (req.method === 'HEAD') {
+        res.end();
+        return;
+      }
       fs.createReadStream(resolvedPath).pipe(res);
     } catch (err) {
       console.error('Web server request error:', err);
