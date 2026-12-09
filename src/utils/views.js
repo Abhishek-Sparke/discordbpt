@@ -774,7 +774,7 @@ async function buildXpLeaderboardPayload(
 
   const cleanWebBase = (webPublicUrl || process.env.WEB_PUBLIC_URL || '').trim().replace(/\/+$/, '');
   const webLinkLine = cleanWebBase
-    ? `[Click here for the complete leaderboard](${cleanWebBase}/?guildId=${encodeURIComponent(guildId)}#leaderboard)`
+    ? `[Click here for the complete leaderboard](${cleanWebBase}/leaderboard?guildId=${encodeURIComponent(guildId)})`
     : '**Click here for the complete leaderboard** — navigate pages using the buttons below.';
 
   const embed = new EmbedBuilder()

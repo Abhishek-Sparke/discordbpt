@@ -31,6 +31,15 @@ function createMissingTursoStore() {
     async getLinkedUser() {
       return null;
     },
+    async getXpLeaderboard() {
+      return { entries: [], summary: { totalMembers: 0, totalXp: 0, topMember: null } };
+    },
+    async getMemberXpStats() {
+      return null;
+    },
+    async getGuildMessageSettings() {
+      return null;
+    },
   };
 }
 

@@ -333,6 +333,87 @@ function createWebHandler({
         return;
       }
 
+      if (pathname === '/api/leaderboard') {
+        const session = readSession(req);
+        const loggedIn = Boolean(session?.user);
+        const knownGuilds = await store.listKnownGuilds();
+        const allInstalledGuilds = client?.guilds?.cache
+          ? Array.from(client.guilds.cache.values()).map((g) => ({
+              id: g.id,
+              name: g.name,
+              iconUrl: g.iconURL({ size: 128 }) || null,
+              memberCount: g.memberCount,
+            }))
+          : knownGuilds;
+
+        const userGuildIds = new Set(session?.guildIds || []);
+        const visibleGuilds = loggedIn
+          ? userGuildIds.size > 0
+            ? allInstalledGuilds.filter((g) => userGuildIds.has(g.id))
+            : allInstalledGuilds
+          : [];
+
+        let guildIdParam = (reqUrl.searchParams.get('guildId') || '').trim() || null;
+        if (!guildIdParam && visibleGuilds.length > 0) {
+          guildIdParam = visibleGuilds[0].id;
+        }
+
+        const page = Math.max(1, Number.parseInt(reqUrl.searchParams.get('page') || '1', 10) || 1);
+        const rawPageSize = Number.parseInt(reqUrl.searchParams.get('pageSize') || '10', 10) || 10;
+        const pageSize = Math.min(50, Math.max(1, rawPageSize));
+        const searchQuery = (reqUrl.searchParams.get('q') || '').trim().toLowerCase();
+
+        if (!guildIdParam || guildIdParam === 'DM') {
+          sendJson(res, 200, {
+            guild: null,
+            guilds: visibleGuilds,
+            loggedIn,
+            summary: { totalMembers: 0, totalXp: 0, topMember: null },
+            page: 1,
+            totalPages: 1,
+            totalItems: 0,
+            entries: [],
+          });
+          return;
+        }
+
+        const guildMeta =
+          allInstalledGuilds.find((g) => g.id === guildIdParam) ||
+          knownGuilds.find((g) => g.id === guildIdParam) || {
+            id: guildIdParam,
+            name: 'Discord Server',
+            iconUrl: null,
+            memberCount: 0,
+          };
+
+        const lb = await store.getXpLeaderboard(guildIdParam, { platform: 'discord' });
+        const filteredEntries = searchQuery
+          ? lb.entries.filter(
+              (e) =>
+                (e.username && e.username.toLowerCase().includes(searchQuery)) ||
+                (e.displayName && e.displayName.toLowerCase().includes(searchQuery)) ||
+                e.userId.includes(searchQuery)
+            )
+          : lb.entries;
+
+        const totalItems = filteredEntries.length;
+        const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
+        const safePage = Math.min(page, totalPages);
+        const start = (safePage - 1) * pageSize;
+
+        sendJson(res, 200, {
+          guild: guildMeta,
+          guilds: visibleGuilds,
+          loggedIn,
+          summary: lb.summary,
+          page: safePage,
+          totalPages,
+          totalItems,
+          entries: filteredEntries.slice(start, start + pageSize),
+        });
+        return;
+      }
+
       if (pathname.startsWith('/api/player/')) {
         const session = readSession(req);
         if (!session?.user) {
@@ -356,7 +437,7 @@ function createWebHandler({
         const parsedDays = Number.parseInt(reqUrl.searchParams.get('days') || '30', 10);
         const days = Number.isFinite(parsedDays) && parsedDays >= 0 ? parsedDays : 30;
 
-        const [snapshot, recentGames, rotation, highestHours, recentVc, mostVc, messageStats] =
+        const [snapshot, recentGames, rotation, highestHours, recentVc, mostVc, messageStats, xpStats] =
           await Promise.all([
             store.getCurrentActivitySnapshot(guildIdParam, userId),
             store.getRecentGames(guildIdParam, userId, { limit: 15 }),
@@ -365,6 +446,7 @@ function createWebHandler({
             store.getRecentVc(guildIdParam, userId, { limit: 15 }),
             store.getMostVcStats(guildIdParam, userId, { limit: 8 }),
             store.getUserMessageStats(guildIdParam, userId),
+            guildIdParam ? store.getMemberXpStats(guildIdParam, userId) : Promise.resolve(null),
           ]);
 
         const live =
@@ -392,6 +474,7 @@ function createWebHandler({
           recentVc,
           mostVc,
           messageStats,
+          xpStats,
         });
         return;
       }
@@ -519,13 +602,15 @@ function createWebHandler({
         return;
       }
 
-      // Serve static files safely from publicDir (SPA routes /, /dashboard, /servers serve index.html)
+      // Serve static files safely from publicDir (SPA routes /, /dashboard, /servers, /leaderboard serve index.html)
       const isSpaRoute =
         pathname === '/' ||
         pathname === '/dashboard' ||
         pathname === '/dashboard/' ||
         pathname === '/servers' ||
-        pathname === '/servers/';
+        pathname === '/servers/' ||
+        pathname === '/leaderboard' ||
+        pathname === '/leaderboard/';
       const relativePath = isSpaRoute ? 'index.html' : pathname.replace(/^\/+/, '');
       const resolvedPath = path.resolve(publicDir, relativePath);
       const resolvedPublicRoot = path.resolve(publicDir);

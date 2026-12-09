@@ -76,6 +76,11 @@ const state = {
   search: '',
   autoRefresh: true,
   refreshTimer: null,
+  lbGuildId: '',
+  lbPage: 1,
+  lbTotalPages: 1,
+  lbSearch: '',
+  lbData: null,
 };
 
 function escapeHtml(str) {
@@ -132,10 +137,17 @@ async function fetchJson(url) {
 
 function setRoute(route, { pushHistory = true } = {}) {
   const normalized =
-    route === 'dashboard' ? 'dashboard' : route === 'servers' ? 'servers' : 'home';
+    route === 'dashboard'
+      ? 'dashboard'
+      : route === 'servers'
+        ? 'servers'
+        : route === 'leaderboard'
+          ? 'leaderboard'
+          : 'home';
   state.route = normalized;
 
   document.getElementById('view-home').classList.toggle('active', normalized === 'home');
+  document.getElementById('view-leaderboard').classList.toggle('active', normalized === 'leaderboard');
   document.getElementById('view-servers').classList.toggle('active', normalized === 'servers');
   document.getElementById('view-dashboard').classList.toggle('active', normalized === 'dashboard');
 
@@ -144,15 +156,23 @@ function setRoute(route, { pushHistory = true } = {}) {
   }
 
   if (pushHistory) {
-    const targetPath =
-      normalized === 'dashboard' ? '/dashboard' : normalized === 'servers' ? '/servers' : '/';
-    if (window.location.pathname !== targetPath) {
+    let targetPath = '/';
+    if (normalized === 'dashboard') targetPath = '/dashboard';
+    else if (normalized === 'servers') targetPath = '/servers';
+    else if (normalized === 'leaderboard') {
+      targetPath = state.lbGuildId
+        ? `/leaderboard?guildId=${encodeURIComponent(state.lbGuildId)}`
+        : '/leaderboard';
+    }
+    if (`${window.location.pathname}${window.location.search}` !== targetPath) {
       window.history.pushState({ route: normalized }, '', targetPath);
     }
   }
 
   if (normalized === 'dashboard') {
     loadSelectedPlayer();
+  } else if (normalized === 'leaderboard') {
+    loadCompleteLeaderboard();
   }
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
@@ -349,6 +369,17 @@ function renderOverview(data) {
 
   if (!isLoggedIn) {
     return;
+  }
+
+  if (!state.selectedGuildId && data.bot.guilds && data.bot.guilds.length > 0) {
+    state.selectedGuildId = data.bot.guilds[0].id;
+    if (!state.lbGuildId) state.lbGuildId = state.selectedGuildId;
+    refreshAll();
+    return;
+  }
+
+  if (!state.lbGuildId && data.bot.guilds && data.bot.guilds.length > 0) {
+    state.lbGuildId = data.bot.guilds[0].id;
   }
 
   if (!state.selectedUserId && data.auth?.user?.userId) {
@@ -555,9 +586,17 @@ function renderPlayerDetail(data) {
         <div class="hero-box-detail">${escapeHtml(vcSub)}</div>
       </div>
       <div class="hero-box">
-        <div class="hero-box-label">Tracked Messages</div>
-        <div class="hero-box-value">${data.messageStats.message_count.toLocaleString()} messages</div>
-        <div class="hero-box-detail">Last message: ${escapeHtml(formatDateTime(data.messageStats.last_message_at))}</div>
+        <div class="hero-box-label">${data.xpStats ? 'Server Level &amp; EXP' : 'Tracked Messages'}</div>
+        <div class="hero-box-value">${
+          data.xpStats
+            ? `Level ${data.xpStats.level} (${data.xpStats.rank ? `Rank #${data.xpStats.rank}` : 'Unranked'})`
+            : `${data.messageStats.message_count.toLocaleString()} messages`
+        }</div>
+        <div class="hero-box-detail">${
+          data.xpStats
+            ? `${data.xpStats.totalXp.toLocaleString()} / ${data.xpStats.nextLevelTotalXp.toLocaleString()} EXP · ${data.xpStats.progressPercent}%`
+            : `Last message: ${escapeHtml(formatDateTime(data.messageStats.last_message_at))}`
+        }</div>
       </div>
     </div>
   `;
@@ -609,7 +648,7 @@ function renderPlayerDetail(data) {
           <div class="list-row">
             <div class="list-row-main">
               <div class="list-row-title">${i + 1}. ${escapeHtml(g.gameName)}</div>
-              <div class="list-row-sub">${g.playCount} sessions · Last: ${escapeHtml(formatDateTime(g.lastPlayedAt))}</div>
+              <div class="list-row-sub">Total Played: ${escapeHtml(formatHours(g.totalSeconds))} · Last: ${escapeHtml(formatDateTime(g.lastPlayedAt))}</div>
             </div>
             <span class="list-row-metric">${escapeHtml(formatDuration(g.totalSeconds))}</span>
           </div>`
@@ -706,6 +745,132 @@ async function loadSelectedPlayer() {
   }
 }
 
+async function loadCompleteLeaderboard() {
+  const params = new URLSearchParams({
+    page: String(state.lbPage),
+    pageSize: '10',
+  });
+  if (state.lbGuildId) params.set('guildId', state.lbGuildId);
+  if (state.lbSearch.trim()) params.set('q', state.lbSearch.trim());
+
+  try {
+    const data = await fetchJson(`/api/leaderboard?${params.toString()}`);
+    state.lbData = data;
+    if (data.guild?.id && !state.lbGuildId) {
+      state.lbGuildId = data.guild.id;
+    }
+    state.lbPage = data.page || 1;
+    state.lbTotalPages = data.totalPages || 1;
+    renderCompleteLeaderboard(data);
+  } catch (err) {
+    console.error('Failed to load complete leaderboard:', err);
+  }
+}
+
+function renderCompleteLeaderboard(data) {
+  const guildSelect = document.getElementById('lb-guild-select');
+  const guilds = data.guilds || [];
+  guildSelect.innerHTML = '';
+
+  if (guilds.length === 0 && !data.guild) {
+    const opt = document.createElement('option');
+    opt.value = '';
+    opt.textContent = 'Select a server...';
+    guildSelect.appendChild(opt);
+  } else {
+    const optionsList = [...guilds];
+    if (data.guild && !optionsList.some((g) => g.id === data.guild.id)) {
+      optionsList.unshift(data.guild);
+    }
+    for (const g of optionsList) {
+      const opt = document.createElement('option');
+      opt.value = g.id;
+      opt.textContent = g.name || g.id;
+      if (g.id === (data.guild?.id || state.lbGuildId)) opt.selected = true;
+      guildSelect.appendChild(opt);
+    }
+  }
+
+  const titleEl = document.getElementById('lb-view-title');
+  const subEl = document.getElementById('lb-view-subtitle');
+  titleEl.textContent = data.guild ? `XP Leaderboard • ${data.guild.name}` : 'XP Leaderboard';
+  subEl.textContent = data.guild
+    ? 'Complete server EXP leaderboard • Automatic tracking (no /link required)'
+    : 'Log in with Discord or open a server leaderboard link to view EXP rankings';
+
+  const summary = data.summary || { totalMembers: 0, totalXp: 0, topMember: null };
+  document.getElementById('lb-kpi-members').textContent = (summary.totalMembers || 0).toLocaleString();
+  document.getElementById('lb-kpi-xp').textContent = (summary.totalXp || 0).toLocaleString();
+  document.getElementById('lb-kpi-top-name').textContent = summary.topMember
+    ? summary.topMember.displayName || summary.topMember.username || summary.topMember.userId
+    : '—';
+  document.getElementById('lb-kpi-top-sub').textContent = summary.topMember
+    ? `Level ${summary.topMember.level} · ${summary.topMember.totalXp.toLocaleString()} EXP`
+    : 'No EXP earned yet';
+
+  const pageText = `Page ${state.lbPage} / ${state.lbTotalPages}`;
+  document.getElementById('lb-page-status').textContent = `${pageText} · ${data.totalItems || 0} member(s)`;
+  document.getElementById('lb-page-indicator').textContent = pageText;
+
+  document.getElementById('lb-first-btn').disabled = state.lbPage <= 1;
+  document.getElementById('lb-prev-btn').disabled = state.lbPage <= 1;
+  document.getElementById('lb-next-btn').disabled = state.lbPage >= state.lbTotalPages;
+  document.getElementById('lb-last-btn').disabled = state.lbPage >= state.lbTotalPages;
+
+  const listEl = document.getElementById('lb-complete-list');
+  if (!data.guild) {
+    listEl.innerHTML = `
+      <div class="empty-state">
+        No server selected yet. <a class="link-accent" href="/auth/login">Login with Discord</a> to browse your servers,
+        or run <code>/xp</code> in Discord and click <strong>Click here for the complete leaderboard</strong>.
+      </div>`;
+    return;
+  }
+
+  const entries = data.entries || [];
+  if (entries.length === 0) {
+    listEl.innerHTML =
+      '<div class="empty-state">No EXP earned in this server yet (or no matching members found).</div>';
+    return;
+  }
+
+  listEl.innerHTML = entries
+    .map((u) => {
+      const rankBadge =
+        u.rank === 1 ? '🥇' : u.rank === 2 ? '🥈' : u.rank === 3 ? '🥉' : `#${u.rank}`;
+      const rankClass =
+        u.rank === 1 ? 'top-1' : u.rank === 2 ? 'top-2' : u.rank === 3 ? 'top-3' : '';
+      const name = u.displayName || u.username || `Member ${u.userId.slice(-4)}`;
+      const handle = u.username ? `@${u.username}` : '';
+      const avatar = u.avatarUrl
+        ? `<img src="${escapeHtml(u.avatarUrl)}" alt="" />`
+        : escapeHtml(name.slice(0, 2).toUpperCase());
+
+      return `
+        <div class="lb-entry ${rankClass}">
+          <div class="lb-entry-left">
+            <span class="lb-rank-badge">${rankBadge}</span>
+            <div class="lb-avatar">${avatar}</div>
+            <div class="lb-member-meta">
+              <div class="lb-member-name">${escapeHtml(name)}</div>
+              <div class="lb-member-sub">${escapeHtml(handle)}</div>
+            </div>
+          </div>
+          <div class="lb-entry-right">
+            <div class="lb-level-row">
+              <span class="lb-level-pill">Level ${u.level}</span>
+              <span class="lb-exp-text">${u.totalXp.toLocaleString()} / ${u.nextLevelTotalXp.toLocaleString()} EXP</span>
+            </div>
+            <div class="bar-track lb-progress-track">
+              <div class="bar-fill" style="width:${Math.max(3, u.progressPercent || 0)}%"></div>
+            </div>
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+}
+
 async function refreshAll() {
   const params = new URLSearchParams();
   if (state.selectedGuildId) params.set('guildId', state.selectedGuildId);
@@ -714,6 +879,8 @@ async function refreshAll() {
     renderOverview(overview);
     if (state.route === 'dashboard') {
       await loadSelectedPlayer();
+    } else if (state.route === 'leaderboard') {
+      await loadCompleteLeaderboard();
     }
   } catch (err) {
     console.error('Failed to refresh dashboard:', err);
@@ -743,6 +910,10 @@ function setupUiEvents() {
     setRoute('dashboard');
   });
 
+  document.getElementById('feature-open-lb').addEventListener('click', () => {
+    setRoute('leaderboard');
+  });
+
   const scrollToHomeSection = (id) => (e) => {
     if (state.route !== 'home') {
       e.preventDefault();
@@ -765,8 +936,50 @@ function setupUiEvents() {
 
   window.addEventListener('popstate', () => {
     const p = window.location.pathname;
-    const target = p.startsWith('/dashboard') ? 'dashboard' : p.startsWith('/servers') ? 'servers' : 'home';
+    const target = p.startsWith('/dashboard')
+      ? 'dashboard'
+      : p.startsWith('/servers')
+        ? 'servers'
+        : p.startsWith('/leaderboard')
+          ? 'leaderboard'
+          : 'home';
     setRoute(target, { pushHistory: false });
+  });
+
+  document.getElementById('lb-guild-select').addEventListener('change', (e) => {
+    state.lbGuildId = e.target.value || '';
+    state.lbPage = 1;
+    loadCompleteLeaderboard();
+  });
+
+  document.getElementById('lb-search').addEventListener('input', (e) => {
+    state.lbSearch = e.target.value || '';
+    state.lbPage = 1;
+    loadCompleteLeaderboard();
+  });
+
+  document.getElementById('lb-refresh-btn').addEventListener('click', () => {
+    loadCompleteLeaderboard();
+  });
+
+  document.getElementById('lb-first-btn').addEventListener('click', () => {
+    state.lbPage = 1;
+    loadCompleteLeaderboard();
+  });
+
+  document.getElementById('lb-prev-btn').addEventListener('click', () => {
+    state.lbPage = Math.max(1, state.lbPage - 1);
+    loadCompleteLeaderboard();
+  });
+
+  document.getElementById('lb-next-btn').addEventListener('click', () => {
+    state.lbPage = Math.min(state.lbTotalPages, state.lbPage + 1);
+    loadCompleteLeaderboard();
+  });
+
+  document.getElementById('lb-last-btn').addEventListener('click', () => {
+    state.lbPage = Math.max(1, state.lbTotalPages);
+    loadCompleteLeaderboard();
   });
 
   // Dashboard tabs
@@ -813,7 +1026,13 @@ function setupUiEvents() {
   const urlParams = new URLSearchParams(window.location.search);
   const linkedId = urlParams.get('linked');
   const authError = urlParams.get('auth_error');
+  const queryGuildId = (urlParams.get('guildId') || '').trim();
   const banner = document.getElementById('linked-banner');
+
+  if (queryGuildId) {
+    state.lbGuildId = queryGuildId;
+    state.selectedGuildId = queryGuildId;
+  }
 
   if (authError) {
     const errorMessages = {
@@ -840,6 +1059,8 @@ function setupUiEvents() {
     setRoute('dashboard', { pushHistory: false });
   } else if (window.location.pathname.startsWith('/servers')) {
     setRoute('servers', { pushHistory: false });
+  } else if (window.location.pathname.startsWith('/leaderboard') || window.location.hash === '#leaderboard') {
+    setRoute('leaderboard', { pushHistory: false });
   }
 
   state.refreshTimer = setInterval(() => {

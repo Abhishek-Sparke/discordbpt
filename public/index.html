@@ -26,6 +26,7 @@
           <button class="nav-link active" data-route="home" type="button">Home</button>
           <a class="nav-link" href="#features" id="nav-features-link">Features</a>
           <a class="nav-link" href="#commands" id="nav-commands-link">Commands</a>
+          <button class="nav-link" data-route="leaderboard" type="button">Leaderboard</button>
           <button class="nav-link" data-route="servers" type="button">My Servers</button>
           <button class="nav-link" data-route="dashboard" type="button">Dashboard</button>
         </nav>
@@ -55,15 +56,14 @@
           <div class="hero-copy">
             <div class="hero-eyebrow">
               <span class="dot-pulse"></span>
-              PC-Only Game Detection • Voice Timings • Works in DMs
+              PC-Only Game Detection • Voice Timings • Automatic XP Leveling
             </div>
             <h1>
-              Track every <span class="gradient-text">PC game</span>, rotation, and voice session automatically.
+              Track every <span class="gradient-text">PC game</span>, voice session, and server XP level.
             </h1>
             <p class="hero-desc">
-              Monitor turns Discord presence and voice activity into clean analytics—showing recent games,
-              your most repetitive game rotation, highest hours played, peak VC timings, and message leaderboards
-              both in servers and private DMs.
+              Monitor turns Discord activity into clean analytics—showing recent PC games, your game rotation,
+              server Top Gamers, peak VC timings, and an Arcane/AmariBot-style XP Leaderboard with zero linking required for EXP.
             </p>
             <div class="hero-buttons">
               <a class="btn btn-primary btn-lg hidden" id="hero-invite-btn" href="#" target="_blank" rel="noopener noreferrer">
@@ -172,24 +172,24 @@
               dominate your 7-day and 30-day rotation.
             </p>
             <ul class="feature-bullets">
-              <li><code>/recent</code> — Deduplicated recent PC games with session totals &amp; timestamps</li>
-              <li><code>/rotation</code> — Ranked by play frequency &amp; hours</li>
-              <li><code>/hours</code> — Personal &amp; server-wide highest hours played</li>
+              <li><code>/recent</code> — Unique recent PC games with total played &amp; timestamps</li>
+              <li><code>/rotation</code> — Total played per game &amp; most active day</li>
+              <li><code>/hours</code> — Personal highest hours &amp; server-specific Top Gamers</li>
             </ul>
           </div>
           <div class="feature-visual card">
             <div class="visual-title">Sample 30-Day Rotation</div>
             <div class="bar-stack">
               <div>
-                <div class="bar-item-head"><strong>Valorant</strong><span>24 sessions • 42.5 hrs</span></div>
+                <div class="bar-item-head"><strong>Valorant</strong><span>42.5 hrs played</span></div>
                 <div class="bar-track"><div class="bar-fill" style="width: 92%"></div></div>
               </div>
               <div>
-                <div class="bar-item-head"><strong>Counter-Strike 2</strong><span>15 sessions • 26.0 hrs</span></div>
+                <div class="bar-item-head"><strong>Counter-Strike 2</strong><span>26.0 hrs played</span></div>
                 <div class="bar-track"><div class="bar-fill" style="width: 64%"></div></div>
               </div>
               <div>
-                <div class="bar-item-head"><strong>Elden Ring</strong><span>9 sessions • 18.2 hrs</span></div>
+                <div class="bar-item-head"><strong>Elden Ring</strong><span>18.2 hrs played</span></div>
                 <div class="bar-track"><div class="bar-fill" style="width: 44%"></div></div>
               </div>
             </div>
@@ -224,25 +224,27 @@
 
         <div class="feature-row">
           <div class="feature-text">
-            <span class="feature-badge cyan">Servers &amp; Private DMs</span>
-            <h3>Works Everywhere With Interactive Buttons</h3>
+            <span class="feature-badge cyan">Automatic Server XP</span>
+            <h3>XP Leveling &amp; Complete Leaderboard</h3>
             <p>
-              Link your Discord account once with <code>/link</code> and take action with a single click. Every bot card
-              includes quick-action buttons, and all commands work inside both your server and private DMs with Monitor.
+              Every server member earns random <strong>15–25 EXP</strong> per message with built-in 60s anti-spam cooldowns—no
+              <code>/link</code> required. Browse rankings in Discord or explore the full paginated Leaderboard online.
             </p>
             <ul class="feature-bullets">
-              <li><code>/status</code> — Live Discord status, active game &amp; VC right now</li>
-              <li><code>/topmsg</code> — Linked-player message leaderboard</li>
-              <li>Cloud-synced with Turso so the web dashboard updates live</li>
+              <li><code>/xp</code> — Public server XP Leaderboard with medals &amp; pagination</li>
+              <li><code>/level</code> — Check your level, server rank &amp; EXP progress bar</li>
+              <li><code>/xpsettings</code> — Configure level-up channel, XP range &amp; cooldown</li>
             </ul>
           </div>
           <div class="feature-visual card">
-            <div class="visual-title">Live Dashboard Sync</div>
+            <div class="visual-title">Live Dashboard &amp; Leaderboard</div>
             <p class="muted-lg">
-              Jump directly into the full web dashboard to search linked players, inspect any player's game rotation,
-              and browse real-time leaderboards.
+              Explore full server EXP rankings, search members, or launch the live dashboard to inspect PC gaming and voice stats.
             </p>
-            <button class="btn btn-primary" id="feature-open-dash" type="button">Launch Dashboard →</button>
+            <div style="display:flex; gap:10px; flex-wrap:wrap;">
+              <button class="btn btn-primary" id="feature-open-dash" type="button">Launch Dashboard →</button>
+              <button class="btn btn-surface" id="feature-open-lb" type="button">Open XP Leaderboard</button>
+            </div>
           </div>
         </div>
       </section>
@@ -276,6 +278,69 @@
         <div id="servers-grid" class="servers-grid">
           <div class="card empty-state">Loading your servers...</div>
         </div>
+      </div>
+    </div>
+
+    <!-- ==================== COMPLETE XP LEADERBOARD VIEW ==================== -->
+    <div id="view-leaderboard" class="page-view">
+      <div class="container dashboard-shell">
+        <div class="dashboard-toolbar card">
+          <div class="toolbar-left">
+            <h2 id="lb-view-title">XP Leaderboard</h2>
+            <span class="muted" id="lb-view-subtitle">Server EXP rankings • Automatic tracking for all members</span>
+          </div>
+          <div class="toolbar-actions">
+            <label class="select-wrap" for="lb-guild-select">
+              <span class="sr-only">Leaderboard Server</span>
+              <select id="lb-guild-select">
+                <option value="">Select a server...</option>
+              </select>
+            </label>
+            <input
+              type="search"
+              id="lb-search"
+              class="search-input lb-search-input"
+              placeholder="Search member..."
+              aria-label="Search leaderboard members"
+            />
+            <button class="btn btn-surface" id="lb-refresh-btn" type="button">Refresh</button>
+          </div>
+        </div>
+
+        <section class="kpi-grid lb-kpi-grid" aria-label="Leaderboard summary">
+          <article class="kpi-card">
+            <span class="kpi-label">Ranked Members</span>
+            <strong class="kpi-value" id="lb-kpi-members">0</strong>
+            <span class="kpi-sub">Earned EXP in this server</span>
+          </article>
+          <article class="kpi-card">
+            <span class="kpi-label">Total Server EXP</span>
+            <strong class="kpi-value" id="lb-kpi-xp">0</strong>
+            <span class="kpi-sub">Combined member experience</span>
+          </article>
+          <article class="kpi-card">
+            <span class="kpi-label">#1 Top Member</span>
+            <strong class="kpi-value" id="lb-kpi-top-name">—</strong>
+            <span class="kpi-sub" id="lb-kpi-top-sub">No EXP earned yet</span>
+          </article>
+        </section>
+
+        <section class="card">
+          <div class="card-header">
+            <h3>Complete Rankings</h3>
+            <span class="muted" id="lb-page-status">Page 1 / 1</span>
+          </div>
+          <div id="lb-complete-list" class="lb-rows">
+            <div class="empty-state">Select a server or log in with Discord to load its XP Leaderboard.</div>
+          </div>
+          <div class="lb-pagination">
+            <button class="btn btn-surface" id="lb-first-btn" type="button">⏮ First</button>
+            <button class="btn btn-surface" id="lb-prev-btn" type="button">◀ Previous</button>
+            <span class="muted" id="lb-page-indicator">Page 1 / 1</span>
+            <button class="btn btn-surface" id="lb-next-btn" type="button">Next ▶</button>
+            <button class="btn btn-surface" id="lb-last-btn" type="button">Last ⏭</button>
+          </div>
+        </section>
       </div>
     </div>
 
@@ -471,6 +536,7 @@
         <span><strong>Monitor</strong> • Discord PC Gaming &amp; Voice Tracker</span>
         <div class="footer-links">
           <button class="footer-link-btn" data-route="home" type="button">Home</button>
+          <button class="footer-link-btn" data-route="leaderboard" type="button">Leaderboard</button>
           <button class="footer-link-btn" data-route="servers" type="button">My Servers</button>
           <button class="footer-link-btn" data-route="dashboard" type="button">Dashboard</button>
           <a href="#commands" id="footer-commands-link">Commands</a>

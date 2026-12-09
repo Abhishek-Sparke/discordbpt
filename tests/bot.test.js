@@ -785,12 +785,28 @@ test('Web dashboard server serves HTML, logo, overview API, and player stats API
     assert.equal(overviewAuth.players[0].username, 'neo');
     assert.equal(overviewAuth.bot.guilds[0].name, 'Test Squad');
 
-    const playerRes = await fetch(`${base}/api/player/u9`, { headers: { Cookie: cookieHeader } });
+    const playerRes = await fetch(`${base}/api/player/u9?guildId=g1`, { headers: { Cookie: cookieHeader } });
     assert.equal(playerRes.status, 200);
     const player = await playerRes.json();
     assert.equal(player.user.gamerTag, 'NeoPC');
     assert.equal(player.recentGames[0].gameName, 'Valorant');
     assert.equal(player.messageStats.message_count, 1);
+    assert.ok(player.xpStats);
+    assert.equal(player.xpStats.rank, 1);
+    assert.ok(player.xpStats.totalXp >= 15);
+
+    // Public Complete XP Leaderboard SPA route + API
+    const lbHtmlRes = await fetch(`${base}/leaderboard`);
+    assert.equal(lbHtmlRes.status, 200);
+    assert.match(await lbHtmlRes.text(), /view-leaderboard/);
+
+    const lbApiRes = await fetch(`${base}/api/leaderboard?guildId=g1&page=1`);
+    assert.equal(lbApiRes.status, 200);
+    const lbData = await lbApiRes.json();
+    assert.equal(lbData.guild.name, 'Test Squad');
+    assert.equal(lbData.entries.length, 1);
+    assert.equal(lbData.entries[0].userId, 'u9');
+    assert.equal(lbData.guilds.length, 0); // Anon request does not leak other server lists
   } finally {
     await web.close();
     db.close();

@@ -23,6 +23,10 @@
     {
       "source": "/servers",
       "destination": "/index.html"
+    },
+    {
+      "source": "/leaderboard",
+      "destination": "/index.html"
     }
   ]
 }
