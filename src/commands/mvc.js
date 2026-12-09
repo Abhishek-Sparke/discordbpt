@@ -1,25 +1,39 @@
 const { SlashCommandBuilder } = require('discord.js');
-const { resolveLinkedTarget } = require('./helpers');
 const { buildMostVcPayload } = require('../utils/views');
 
 module.exports = {
   data: new SlashCommandBuilder()
     .setName('mvc')
-    .setDescription('Show most visited VC channel names and peak VC timings')
+    .setDescription('Show server voice activity leaderboard, top VC channels, and peak timings')
     .addUserOption((opt) =>
-      opt.setName('user').setDescription('Linked player to inspect (defaults to you)').setRequired(false)
+      opt.setName('user').setDescription('Optional user context').setRequired(false)
+    )
+    .addIntegerOption((opt) =>
+      opt
+        .setName('days')
+        .setDescription('Time filter window')
+        .addChoices(
+          { name: 'Last 7 days', value: 7 },
+          { name: 'Last 30 days', value: 30 },
+          { name: 'Last 90 days', value: 90 },
+          { name: 'All time', value: 0 }
+        )
+        .setRequired(false)
     )
     .addBooleanOption((opt) =>
-      opt
-        .setName('server')
-        .setDescription('Show stats across the whole server instead of one player')
-        .setRequired(false)
+      opt.setName('server').setDescription('Show server-wide voice analytics').setRequired(false)
     ),
   async execute(interaction, store) {
-    const targetUser = await resolveLinkedTarget(interaction, store);
-    if (!targetUser) return;
+    const targetUser = interaction.options.getUser('user') || interaction.user;
+    const daysOpt = interaction.options.getInteger('days');
+    const days = daysOpt === null ? 0 : daysOpt;
 
-    const serverWide = interaction.options.getBoolean('server') || false;
-    await interaction.reply(await buildMostVcPayload(store, interaction.guildId, targetUser, serverWide));
+    await interaction.reply(
+      await buildMostVcPayload(store, interaction.guildId, targetUser, {
+        days,
+        page: 1,
+        guildName: interaction.guild?.name || null,
+      })
+    );
   },
 };

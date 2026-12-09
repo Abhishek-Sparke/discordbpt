@@ -16,6 +16,7 @@ async function performLink(interaction, store, gamerTag = null) {
     displayName,
     gamerTag,
     avatarUrl: user.displayAvatarURL({ size: 128 }),
+    guildId: interaction.guildId || null,
   });
 
   const guildsToSeed = interaction.guild

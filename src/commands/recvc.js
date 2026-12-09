@@ -5,14 +5,20 @@ const { buildRecentVcPayload } = require('../utils/views');
 module.exports = {
   data: new SlashCommandBuilder()
     .setName('recvc')
-    .setDescription('Show recent VC channel names and time spent')
+    .setDescription('Show recent VC channel names, servers, timestamps, and duration')
     .addUserOption((opt) =>
       opt.setName('user').setDescription('Linked player to inspect (defaults to you)').setRequired(false)
+    )
+    .addIntegerOption((opt) =>
+      opt.setName('page').setDescription('Page number (5 sessions per page)').setMinValue(1).setRequired(false)
     ),
   async execute(interaction, store) {
     const targetUser = await resolveLinkedTarget(interaction, store);
     if (!targetUser) return;
 
-    await interaction.reply(await buildRecentVcPayload(store, interaction.guildId, targetUser));
+    const page = interaction.options.getInteger('page') || 1;
+    await interaction.reply(
+      await buildRecentVcPayload(store, interaction.guildId, targetUser, { page, pageSize: 5 })
+    );
   },
 };

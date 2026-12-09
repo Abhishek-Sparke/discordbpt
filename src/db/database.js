@@ -68,6 +68,35 @@ const SCHEMA_STATEMENTS = [
     member_count INTEGER NOT NULL DEFAULT 0,
     updated_at INTEGER NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS guild_links (
+    guild_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    linked_at INTEGER NOT NULL,
+    PRIMARY KEY (guild_id, user_id)
+  )`,
+  `CREATE TABLE IF NOT EXISTS message_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    guild_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    channel_id TEXT NOT NULL,
+    channel_name TEXT NOT NULL,
+    message_id TEXT,
+    created_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_game_sessions_guild_ended
+    ON game_sessions (guild_id, ended_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_vc_sessions_guild_ended
+    ON vc_sessions (guild_id, ended_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_vc_sessions_guild_channel
+    ON vc_sessions (guild_id, channel_id)`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS idx_message_events_msg_id
+    ON message_events (guild_id, message_id) WHERE message_id IS NOT NULL`,
+  `CREATE INDEX IF NOT EXISTS idx_message_events_guild_time
+    ON message_events (guild_id, created_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_message_events_guild_user
+    ON message_events (guild_id, user_id, created_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_message_events_guild_channel
+    ON message_events (guild_id, channel_id, created_at DESC)`,
 ];
 
 /**

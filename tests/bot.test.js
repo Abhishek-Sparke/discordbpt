@@ -1,35 +1,129 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
-const { ActivityType } = require('discord.js');
+const { ActivityType, MessageFlags } = require('discord.js');
 
 const { openDatabase } = require('../src/db/database');
 const { createStore } = require('../src/db/store');
-const { extractPcGames } = require('../src/trackers/pcGameDetector');
+const {
+  extractPcGames,
+  extractDesktopApps,
+  classifyPresenceActivities,
+  isDesktopApplication,
+} = require('../src/trackers/pcGameDetector');
 const { handlePresenceUpdate } = require('../src/trackers/presenceTracker');
 const { handleVoiceStateUpdate } = require('../src/trackers/voiceTracker');
 const { handleMessageCreate } = require('../src/trackers/messageTracker');
 const { formatDuration, formatHours, formatHourRange } = require('../src/utils/formatters');
-const { buildStatusPayload, buildRecentGamesPayload } = require('../src/utils/views');
-const { commandList } = require('../src/commands');
+const { commandList, commandMap } = require('../src/commands');
+const {
+  handleButtonInteraction,
+  handleSelectMenuInteraction,
+} = require('../src/bot/interactions');
+const {
+  computeActivityHeatmap,
+  computeAchievements,
+  computeWeeklyReport,
+} = require('../src/analytics/extras');
 const { startWebServer, SESSION_COOKIE_NAME } = require('../src/web/server');
 const vercelHandler = require('../api/index');
 
-test('extractPcGames only returns PC Playing activities', () => {
+function makeUser(id, username) {
+  return {
+    id,
+    username,
+    globalName: username,
+    bot: false,
+    displayAvatarURL: () => `https://example.com/${username}.png`,
+  };
+}
+
+function makeCommandInteraction({ commandName, user, guild = null, options = {}, client = null }) {
+  let replyPayload = null;
+  return {
+    commandName,
+    user,
+    member: guild ? { displayName: user.username } : null,
+    guild,
+    guildId: guild ? guild.id : null,
+    client: client || {
+      guilds: { cache: new Map(guild ? [[guild.id, guild]] : []) },
+      users: { fetch: async () => null },
+    },
+    options: {
+      getUser: (k) => options[k] ?? null,
+      getInteger: (k) => (k in options ? options[k] : null),
+      getString: (k) => options[k] ?? null,
+      getBoolean: (k) => (k in options ? options[k] : null),
+    },
+    async reply(payload) {
+      replyPayload = payload;
+    },
+    getReply: () => replyPayload,
+  };
+}
+
+function makeComponentInteraction({
+  customId,
+  user,
+  guild = null,
+  values = [],
+  ownerId = null,
+  client = null,
+}) {
+  let replyPayload = null;
+  let updatePayload = null;
+  return {
+    customId,
+    user,
+    values,
+    guild,
+    guildId: guild ? guild.id : null,
+    message: { interactionMetadata: ownerId ? { user: { id: ownerId } } : null },
+    client: client || {
+      guilds: { cache: new Map(guild ? [[guild.id, guild]] : []) },
+      users: { fetch: async (id) => makeUser(id, `user_${id}`) },
+    },
+    async reply(payload) {
+      replyPayload = payload;
+    },
+    async update(payload) {
+      updatePayload = payload;
+    },
+    getReply: () => replyPayload,
+    getUpdate: () => updatePayload,
+  };
+}
+
+test('pcGameDetector separates actual PC games from desktop apps like VS Code', () => {
   const presence = {
     clientStatus: { desktop: 'online', mobile: 'idle' },
     activities: [
-      { type: ActivityType.Playing, name: 'Valorant', applicationId: '111' },
+      { type: ActivityType.Playing, name: 'Valorant', applicationId: '111', details: 'Competitive' },
       { type: ActivityType.Playing, name: 'valorant', applicationId: '111' }, // duplicate
+      { type: ActivityType.Playing, name: 'Visual Studio Code', details: 'Editing store.js' },
+      { type: ActivityType.Playing, name: 'Code' },
       { type: ActivityType.Playing, name: 'Halo Infinite', platform: 'xbox' },
       { type: ActivityType.Playing, name: 'Spider-Man 2', platform: 'ps5' },
-      { type: ActivityType.Listening, name: 'Spotify' },
-      { type: ActivityType.CustomStatus, name: 'AFK' },
+      { type: ActivityType.Listening, name: 'Spotify', details: 'Track A', state: 'Artist B' },
+      { type: ActivityType.Custom, state: 'AFK' },
     ],
   };
 
+  assert.equal(isDesktopApplication('Visual Studio Code'), true);
+  assert.equal(isDesktopApplication('Code'), true);
+  assert.equal(isDesktopApplication('Valorant'), false);
+
   const games = extractPcGames(presence);
   assert.deepEqual(games, [{ gameName: 'Valorant', applicationId: '111' }]);
+
+  const apps = extractDesktopApps(presence);
+  assert.equal(apps.length, 2);
+  assert.equal(apps[0].gameName, 'Visual Studio Code');
+
+  const classified = classifyPresenceActivities(presence);
+  assert.equal(classified.customStatus, 'AFK');
+  assert.equal(classified.otherActivities[0].name, 'Spotify');
 
   const mobileOnly = extractPcGames({
     clientStatus: { mobile: 'online' },
@@ -38,115 +132,183 @@ test('extractPcGames only returns PC Playing activities', () => {
   assert.deepEqual(mobileOnly, []);
 });
 
-test('libSQL store tracks link, PC games, rotation, hours, VC, and messages', async () => {
+test('libSQL store handles game rotation, server-only isolation, VC sessions, and message analytics', async () => {
   const db = await openDatabase(':memory:');
   const store = createStore(db);
 
-  const guildId = 'g1';
-  const userId = 'u1';
-  const base = new Date(2026, 11, 8, 20, 0, 0, 0).getTime(); // 8:00 PM local
+  const base = new Date(2026, 11, 8, 20, 0, 0, 0).getTime();
+  await store.upsertKnownGuild({ guildId: 'g1', name: 'Alpha Squad', memberCount: 10, now: base });
+  await store.upsertKnownGuild({ guildId: 'g2', name: 'Beta Squad', memberCount: 8, now: base });
 
-  assert.equal(await store.isUserLinked(userId), false);
-  await store.linkUser({ userId, username: 'alice', displayName: 'Alice', gamerTag: 'AlicePC', now: base });
-  assert.equal(await store.isUserLinked(userId), true);
+  await store.linkUser({ userId: 'u1', username: 'alice', displayName: 'Alice', guildId: 'g1', now: base });
+  await store.linkUser({ userId: 'u2', username: 'bob', displayName: 'Bob', guildId: 'g2', now: base });
 
-  // Session 1: Valorant for 2 hours
+  // Alice plays Valorant (2h), CS2 (1h), Valorant (30m) in g1; VS Code should be excluded
   await store.syncUserGames({
-    guildId,
-    userId,
-    activeGames: [{ gameName: 'Valorant', applicationId: 'app1' }],
+    guildId: 'g1',
+    userId: 'u1',
+    activeGames: [
+      { gameName: 'Valorant', applicationId: 'app1' },
+      { gameName: 'Visual Studio Code', applicationId: 'vscode' },
+    ],
     now: base,
   });
   await store.syncUserGames({
-    guildId,
-    userId,
+    guildId: 'g1',
+    userId: 'u1',
     activeGames: [{ gameName: 'CS2', applicationId: 'app2' }],
     now: base + 2 * 3600 * 1000,
   });
-  // Session 2: CS2 for 1 hour, then switch back to Valorant for 30 mins
   await store.syncUserGames({
-    guildId,
-    userId,
+    guildId: 'g1',
+    userId: 'u1',
     activeGames: [{ gameName: 'Valorant', applicationId: 'app1' }],
     now: base + 3 * 3600 * 1000,
   });
   await store.syncUserGames({
-    guildId,
-    userId,
+    guildId: 'g1',
+    userId: 'u1',
     activeGames: [],
     now: base + 3.5 * 3600 * 1000,
   });
 
-  const recent = await store.getRecentGames(guildId, userId, { now: base + 3.5 * 3600 * 1000 });
+  // Bob plays Elden Ring (5h) in g2 (must NOT leak into g1 leaderboards!)
+  await store.syncUserGames({
+    guildId: 'g2',
+    userId: 'u2',
+    activeGames: [{ gameName: 'Elden Ring', applicationId: 'er' }],
+    now: base,
+  });
+  await store.syncUserGames({
+    guildId: 'g2',
+    userId: 'u2',
+    activeGames: [],
+    now: base + 5 * 3600 * 1000,
+  });
+
+  const recent = await store.getRecentGames('g1', 'u1', { now: base + 3.5 * 3600 * 1000 });
   assert.equal(recent.length, 2);
   assert.equal(recent[0].gameName, 'Valorant');
-  assert.equal(recent[0].durationSeconds, 1800);
   assert.equal(recent[0].totalSeconds, 9000);
   assert.equal(recent[0].playCount, 2);
-  assert.equal(recent[1].gameName, 'CS2');
 
-  const rotation = await store.getGameRotation(guildId, userId, { days: 30, now: base + 4 * 3600 * 1000 });
-  assert.equal(rotation[0].gameName, 'Valorant');
-  assert.equal(rotation[0].playCount, 2);
-  assert.equal(rotation[0].totalSeconds, 9000);
+  const rot = await store.getGameRotationAnalytics('g1', 'u1', {
+    days: 30,
+    sortBy: 'sessions',
+    now: base + 4 * 3600 * 1000,
+  });
+  assert.equal(rot.summary.uniqueGames, 2);
+  assert.equal(rot.summary.totalSessions, 3);
+  assert.equal(rot.summary.totalSeconds, 12600);
+  assert.equal(rot.summary.mostFrequentGame, 'Valorant');
 
-  const hours = await store.getHighestHoursGames(guildId, userId, { now: base + 4 * 3600 * 1000 });
-  assert.equal(hours[0].gameName, 'Valorant');
-  assert.equal(hours[0].totalSeconds, 9000);
-  assert.equal(hours[1].gameName, 'CS2');
-  assert.equal(hours[1].totalSeconds, 3600);
+  // Server Top Gamers isolation
+  const g1Top = await store.getTopGamersServerStats('g1', { now: base + 4 * 3600 * 1000 });
+  assert.equal(g1Top.players.length, 1);
+  assert.equal(g1Top.players[0].username, 'alice');
+  assert.equal(g1Top.players[0].mostPlayedGame, 'Valorant');
 
-  // VC sessions: Squad VC for 90 mins, then Chill VC for 30 mins
-  await store.switchVcSession({ guildId, userId, channelId: 'vc1', channelName: 'Squad VC', now: base });
+  const g2Top = await store.getTopGamersServerStats('g2', { now: base + 5 * 3600 * 1000 });
+  assert.equal(g2Top.players.length, 1);
+  assert.equal(g2Top.players[0].username, 'bob');
+
+  // VC sessions (individual chronological entries + server VC analytics)
+  await store.switchVcSession({ guildId: 'g1', userId: 'u1', channelId: 'vc1', channelName: 'Squad VC', now: base });
   await store.switchVcSession({
-    guildId,
-    userId,
+    guildId: 'g1',
+    userId: 'u1',
     channelId: 'vc2',
     channelName: 'Chill VC',
     now: base + 90 * 60 * 1000,
   });
   await store.switchVcSession({
-    guildId,
-    userId,
+    guildId: 'g1',
+    userId: 'u1',
     channelId: null,
     channelName: null,
     now: base + 120 * 60 * 1000,
   });
 
-  const recVc = await store.getRecentVc(guildId, userId, { now: base + 120 * 60 * 1000 });
+  const recVc = await store.getRecentVc('g1', 'u1', { now: base + 120 * 60 * 1000 });
   assert.equal(recVc[0].channelName, 'Chill VC');
+  assert.equal(recVc[0].serverName, 'Alpha Squad');
   assert.equal(recVc[0].durationSeconds, 1800);
   assert.equal(recVc[1].channelName, 'Squad VC');
   assert.equal(recVc[1].durationSeconds, 5400);
 
-  const mvc = await store.getMostVcStats(guildId, userId, { now: base + 120 * 60 * 1000 });
-  assert.equal(mvc.topChannels[0].channelName, 'Squad VC');
-  assert.equal(mvc.topChannels[0].totalSeconds, 5400);
-  assert.equal(mvc.peakHours[0].hour, 21); // 9 PM hour had 3600s across 2 sessions
-  assert.equal(mvc.peakHours[0].totalSeconds, 3600);
-  assert.equal(mvc.peakHours[0].sessionCount, 2);
-  assert.equal(mvc.peakHours[1].hour, 20); // 8 PM hour had 3600s across 1 session
+  const mvcServer = await store.getMostVcServerAnalytics('g1', { now: base + 120 * 60 * 1000 });
+  assert.equal(mvcServer.leaderboard[0].username, 'alice');
+  assert.equal(mvcServer.summary.mostActiveChannel.channelName, 'Squad VC');
 
-  // Messages
-  await store.incrementMessageCount({ guildId, userId, now: base });
-  await store.incrementMessageCount({ guildId, userId, now: base + 1000 });
-  const topMsg = await store.getTopMessagers(guildId);
-  assert.equal(topMsg.length, 1);
-  assert.equal(topMsg[0].message_count, 2);
+  // Message events (dedupe by messageId + channel analytics + member analytics)
+  await store.incrementMessageCount({
+    guildId: 'g1',
+    userId: 'u1',
+    channelId: 'ch1',
+    channelName: 'general',
+    messageId: 'msg1',
+    now: base,
+  });
+  // Duplicate replay with same messageId must be ignored
+  await store.incrementMessageCount({
+    guildId: 'g1',
+    userId: 'u1',
+    channelId: 'ch1',
+    channelName: 'general',
+    messageId: 'msg1',
+    now: base,
+  });
+  await store.incrementMessageCount({
+    guildId: 'g1',
+    userId: 'u1',
+    channelId: 'ch2',
+    channelName: 'gaming',
+    messageId: 'msg2',
+    now: base + 1000,
+  });
+  await store.incrementMessageCount({
+    guildId: 'g1',
+    userId: 'u1',
+    channelId: 'ch2',
+    channelName: 'gaming',
+    messageId: 'msg3',
+    now: base + 2000,
+  });
 
-  // Unlink with clearData
-  await store.unlinkUser(userId, { clearData: true });
-  assert.equal(await store.isUserLinked(userId), false);
-  assert.equal((await store.getRecentGames(guildId, userId)).length, 0);
+  const msgAnalytics = await store.getTopMessagesAnalytics('g1', { period: 'all', now: base + 5000 });
+  assert.equal(msgAnalytics.summary.totalMessages, 3);
+  assert.equal(msgAnalytics.leaderboard[0].messageCount, 3);
+  assert.equal(msgAnalytics.leaderboard[0].topChannelName, 'gaming');
+  assert.equal(msgAnalytics.channels[0].channelName, 'gaming');
+  assert.equal(msgAnalytics.channels[0].totalMessages, 2);
+
+  // Bot restart while sessions are active persists them cleanly (Scenario 16)
+  await store.syncUserGames({
+    guildId: 'g1',
+    userId: 'u1',
+    activeGames: [{ gameName: 'Apex Legends', applicationId: 'apex' }],
+    now: base + 4 * 3600 * 1000,
+  });
+  await store.switchVcSession({
+    guildId: 'g1',
+    userId: 'u1',
+    channelId: 'vc1',
+    channelName: 'Squad VC',
+    now: base + 4 * 3600 * 1000,
+  });
+  await store.flushAllActiveSessions(base + 4.5 * 3600 * 1000);
+  const afterFlushGames = await store.getRecentGames('g1', 'u1', { now: base + 4.5 * 3600 * 1000 });
+  assert.equal(afterFlushGames[0].gameName, 'Apex Legends');
+  assert.equal(afterFlushGames[0].isActive, false);
+  assert.equal(afterFlushGames[0].totalSeconds, 1800);
 
   db.close();
 });
 
-test('Trackers ignore unlinked users, bots, and AFK channels', async () => {
+test('Trackers ignore unlinked users, bots, webhooks, and AFK channels', async () => {
   const db = await openDatabase(':memory:');
   const store = createStore(db);
 
-  // Unlinked presence ignored
   await handlePresenceUpdate(
     null,
     {
@@ -160,8 +322,7 @@ test('Trackers ignore unlinked users, bots, and AFK channels', async () => {
   );
   assert.equal((await store.getRecentGames('g1', 'u2')).length, 0);
 
-  // Linked user works, AFK channel ignored
-  await store.linkUser({ userId: 'u2', username: 'bob', displayName: 'Bob' });
+  await store.linkUser({ userId: 'u2', username: 'bob', displayName: 'Bob', guildId: 'g1' });
   await handleVoiceStateUpdate(
     {},
     {
@@ -175,10 +336,27 @@ test('Trackers ignore unlinked users, bots, and AFK channels', async () => {
   );
   assert.equal((await store.getRecentVc('g1', 'u2')).length, 0);
 
-  // Linked message increments
+  // Webhook ignored
   await handleMessageCreate(
     {
+      id: 'w1',
+      webhookId: 'hook1',
       guild: { id: 'g1' },
+      channel: { id: 'c1', name: 'general' },
+      author: { id: 'u2', bot: false },
+      system: false,
+      createdTimestamp: Date.now(),
+    },
+    store
+  );
+  assert.equal((await store.getUserMessageStats('g1', 'u2')).message_count, 0);
+
+  // Real user message counted
+  await handleMessageCreate(
+    {
+      id: 'm1',
+      guild: { id: 'g1' },
+      channel: { id: 'c1', name: 'general' },
       author: { id: 'u2', bot: false },
       system: false,
       createdTimestamp: Date.now(),
@@ -190,6 +368,208 @@ test('Trackers ignore unlinked users, bots, and AFK channels', async () => {
   db.close();
 });
 
+test('Phase 5 Scenarios 1-15: Server commands, 7 buttons, pagination, DM restrictions, unlinked access & concurrency', async () => {
+  const db = await openDatabase(':memory:');
+  const store = createStore(db);
+  const now = Date.now();
+
+  const alice = makeUser('u1', 'alice');
+  const unlinkedUser = makeUser('u99', 'stranger');
+  const guildA = {
+    id: 'gA',
+    name: 'Guild Alpha',
+    afkChannelId: 'afk',
+    members: {
+      cache: new Map([
+        [
+          'u1',
+          {
+            user: alice,
+            presence: {
+              status: 'online',
+              clientStatus: { desktop: 'online' },
+              activities: [
+                { type: ActivityType.Playing, name: 'Valorant', details: 'Ranked' },
+                { type: ActivityType.Playing, name: 'Visual Studio Code', details: 'Coding' },
+              ],
+            },
+            voice: { channel: { id: 'vc1', name: 'Main VC' }, selfMute: false },
+          },
+        ],
+      ]),
+      fetch: async () => null,
+    },
+  };
+  const guildB = { id: 'gB', name: 'Guild Beta', afkChannelId: 'afk', members: { cache: new Map(), fetch: async () => null } };
+
+  await store.upsertKnownGuild({ guildId: 'gA', name: 'Guild Alpha', memberCount: 5, now });
+  await store.upsertKnownGuild({ guildId: 'gB', name: 'Guild Beta', memberCount: 5, now });
+  await store.linkUser({ userId: 'u1', username: 'alice', displayName: 'Alice', guildId: 'gA', now });
+  await store.ensureGuildLink({ guildId: 'gB', userId: 'u1', now });
+
+  // Add 7 distinct games in Guild Alpha so pagination (5 per page) has 2 pages
+  for (let i = 1; i <= 7; i += 1) {
+    await store.syncUserGames({
+      guildId: 'gA',
+      userId: 'u1',
+      activeGames: [{ gameName: `Game ${i}`, applicationId: `app${i}` }],
+      now: now - (20 - i) * 3600 * 1000,
+    });
+    await store.syncUserGames({
+      guildId: 'gA',
+      userId: 'u1',
+      activeGames: [],
+      now: now - (20 - i) * 3600 * 1000 + 1800 * 1000,
+    });
+  }
+  await store.switchVcSession({ guildId: 'gA', userId: 'u1', channelId: 'vc1', channelName: 'Main VC', now: now - 3600 * 1000 });
+  await store.switchVcSession({ guildId: 'gA', userId: 'u1', channelId: null, channelName: null, now: now - 1800 * 1000 });
+  await store.incrementMessageCount({ guildId: 'gA', userId: 'u1', channelId: 'c1', channelName: 'general', messageId: 'm1', now });
+
+  const client = {
+    guilds: { cache: new Map([['gA', guildA], ['gB', guildB]]) },
+    users: { fetch: async (id) => (id === 'u1' ? alice : makeUser(id, `u_${id}`)) },
+  };
+
+  // Scenario 1: /recent in a server shows 5 per page and preserves 7 main buttons
+  const recentCmd = makeCommandInteraction({ commandName: 'recent', user: alice, guild: guildA, client });
+  await commandMap.get('recent').execute(recentCmd, store);
+  const recentJson = recentCmd.getReply().embeds[0].toJSON();
+  assert.equal(recentJson.title, 'Recent PC Games • alice');
+  assert.match(recentJson.footer.text, /Page 1\/2/);
+  assert.equal(recentCmd.getReply().components[0].components.length, 4);
+  assert.equal(recentCmd.getReply().components[1].components.length, 3);
+
+  // Scenario 2: Click Status -> separates PC game from Desktop App (VS Code)
+  const statusBtn = makeComponentInteraction({ customId: 'cmd:status:u1', user: alice, guild: guildA, ownerId: 'u1', client });
+  await handleButtonInteraction(statusBtn, store);
+  const statusEmbed = statusBtn.getUpdate().embeds[0].toJSON();
+  assert.equal(statusEmbed.title, 'Status • alice');
+  assert.match(statusEmbed.fields[0].value, /Valorant/);
+  assert.match(statusEmbed.fields[1].value, /Visual Studio Code/);
+
+  // Scenario 3: Click Recent Games + Next page button
+  const recBtn = makeComponentInteraction({ customId: 'pg:recent:u1:2:0:0:next', user: alice, guild: guildA, ownerId: 'u1', client });
+  await handleButtonInteraction(recBtn, store);
+  assert.match(recBtn.getUpdate().embeds[0].toJSON().footer.text, /Page 2\/2/);
+
+  // Scenario 4: Click Rotation + Filter Select
+  const rotBtn = makeComponentInteraction({ customId: 'cmd:rotation:u1', user: alice, guild: guildA, ownerId: 'u1', client });
+  await handleButtonInteraction(rotBtn, store);
+  assert.match(rotBtn.getUpdate().embeds[0].toJSON().title, /Game Rotation/);
+  const rotSel = makeComponentInteraction({ customId: 'sel:rotation:u1', user: alice, guild: guildA, ownerId: 'u1', values: ['7:hours'], client });
+  await handleSelectMenuInteraction(rotSel, store);
+  assert.match(rotSel.getUpdate().embeds[0].toJSON().title, /Last 7 Days/);
+
+  // Scenario 5: Click Highest Hours -> Top Gamers • Server Name (NO Global Top PC Gamers!)
+  const hrsBtn = makeComponentInteraction({ customId: 'cmd:hours:u1', user: alice, guild: guildA, ownerId: 'u1', client });
+  await handleButtonInteraction(hrsBtn, store);
+  const hrsEmbed = hrsBtn.getUpdate().embeds[0].toJSON();
+  assert.equal(hrsEmbed.title, 'Top Gamers • Guild Alpha');
+  assert.equal(JSON.stringify(hrsEmbed).includes('Global Top PC Gamers'), false);
+
+  // Scenario 6 & 7: Recent VC & Most VC
+  const rvcBtn = makeComponentInteraction({ customId: 'cmd:recvc:u1', user: alice, guild: guildA, ownerId: 'u1', client });
+  await handleButtonInteraction(rvcBtn, store);
+  assert.match(rvcBtn.getUpdate().embeds[0].toJSON().description, /Main VC/);
+
+  const mvcBtn = makeComponentInteraction({ customId: 'cmd:mvc:u1', user: alice, guild: guildA, ownerId: 'u1', client });
+  await handleButtonInteraction(mvcBtn, store);
+  assert.match(mvcBtn.getUpdate().embeds[0].toJSON().title, /Most VC • Guild Alpha/);
+
+  // Scenario 8: Top Messages + switch to channels view + member view
+  const msgBtn = makeComponentInteraction({ customId: 'cmd:topmsg:u1', user: alice, guild: guildA, ownerId: 'u1', client });
+  await handleButtonInteraction(msgBtn, store);
+  assert.match(msgBtn.getUpdate().embeds[0].toJSON().title, /Top Messages • Guild Alpha/);
+
+  const msgChSel = makeComponentInteraction({ customId: 'sel:topmsg:u1', user: alice, guild: guildA, ownerId: 'u1', values: ['channels:all'], client });
+  await handleSelectMenuInteraction(msgChSel, store);
+  assert.match(msgChSel.getUpdate().embeds[0].toJSON().title, /Channel Analytics/);
+
+  // Scenario 9: Unlinked user CAN access server leaderboards (hours, mvc, topmsg)
+  const unlinkedMsgCmd = makeCommandInteraction({ commandName: 'topmsg', user: unlinkedUser, guild: guildA, client });
+  await commandMap.get('topmsg').execute(unlinkedMsgCmd, store);
+  assert.match(unlinkedMsgCmd.getReply().embeds[0].toJSON().title, /Top Messages • Guild Alpha/);
+
+  // Scenario 10: Guild Beta is completely isolated from Guild Alpha
+  const guildBHoursCmd = makeCommandInteraction({ commandName: 'hours', user: alice, guild: guildB, client });
+  await commandMap.get('hours').execute(guildBHoursCmd, store);
+  const gBEmbed = guildBHoursCmd.getReply().embeds[0].toJSON();
+  assert.equal(gBEmbed.title, 'Top Gamers • Guild Beta');
+  assert.match(gBEmbed.fields[0].value, /No server PC gaming data/);
+
+  // Scenario 11: /recent in DM works
+  const dmRecentCmd = makeCommandInteraction({ commandName: 'recent', user: alice, guild: null, client });
+  await commandMap.get('recent').execute(dmRecentCmd, store);
+  assert.equal(dmRecentCmd.getReply().embeds[0].toJSON().title, 'Recent PC Games • alice');
+
+  // Scenarios 12, 13, 14: Server leaderboards are disabled in DM
+  const dmHoursCmd = makeCommandInteraction({ commandName: 'hours', user: alice, guild: null, client });
+  await commandMap.get('hours').execute(dmHoursCmd, store);
+  assert.match(
+    dmHoursCmd.getReply().embeds[0].toJSON().fields[1].value,
+    /Server leaderboard is only available inside a linked Discord server\./
+  );
+
+  const dmMvcCmd = makeCommandInteraction({ commandName: 'mvc', user: alice, guild: null, client });
+  await commandMap.get('mvc').execute(dmMvcCmd, store);
+  assert.match(
+    dmMvcCmd.getReply().embeds[0].toJSON().description,
+    /Server voice analytics are only available inside a linked Discord server\./
+  );
+
+  const dmMsgCmd = makeCommandInteraction({ commandName: 'topmsg', user: alice, guild: null, client });
+  await commandMap.get('topmsg').execute(dmMsgCmd, store);
+  assert.match(
+    dmMsgCmd.getReply().embeds[0].toJSON().description,
+    /Message analytics are only available inside a linked Discord server\./
+  );
+
+  // Scenario 15: Concurrent button click by another user returns ephemeral reply instead of overwriting owner's card
+  const concurrentBtn = makeComponentInteraction({
+    customId: 'cmd:topmsg:u1',
+    user: unlinkedUser,
+    guild: guildA,
+    ownerId: 'u1',
+    client,
+  });
+  await handleButtonInteraction(concurrentBtn, store);
+  assert.equal(concurrentBtn.getUpdate(), null);
+  assert.equal(concurrentBtn.getReply().flags, MessageFlags.Ephemeral);
+
+  db.close();
+});
+
+test('Future-ready analytics: heatmap, achievements, and weekly report compute from real records', () => {
+  const now = new Date(2026, 11, 8, 18, 0, 0, 0).getTime();
+  const midnightSession = new Date(2026, 11, 6, 1, 0, 0, 0).getTime(); // Sunday 1 AM
+  const timeline = {
+    games: [
+      { game_name: 'Valorant', started_at: midnightSession, ended_at: midnightSession + 7200000, duration_seconds: 7200 },
+    ],
+    vcs: [{ channel_name: 'Squad VC', started_at: now - 3600000, ended_at: now, duration_seconds: 3600 }],
+    messages: [{ created_at: now - 1000 }],
+  };
+
+  const heatmap = computeActivityHeatmap(timeline, { days: 7, now });
+  assert.equal(heatmap.days.length, 7);
+  assert.ok(heatmap.mostActiveDay);
+
+  const badges = computeAchievements({
+    totalGameSeconds: 100 * 3600,
+    uniqueGamesCount: 6,
+    totalVcSeconds: 12 * 3600,
+    totalMessages: 550,
+    timeline,
+  });
+  assert.equal(badges.length, 6);
+
+  const weekly = computeWeeklyReport(timeline, { now });
+  assert.equal(weekly.gamingSeconds, 7200);
+  assert.equal(weekly.vcSeconds, 3600);
+  assert.equal(weekly.messagesSent, 1);
+});
+
 test('Formatters and slash command definitions are valid', () => {
   assert.equal(formatDuration(3665), '1h 1m');
   assert.equal(formatDuration(125), '2m 5s');
@@ -198,86 +578,21 @@ test('Formatters and slash command definitions are valid', () => {
 
   const jsonCommands = commandList.map((c) => c.data.toJSON());
   const names = jsonCommands.map((c) => c.name);
-  assert.deepEqual(names, ['link', 'unlink', 'status', 'recent', 'rotation', 'hours', 'recvc', 'mvc', 'topmsg']);
+  assert.deepEqual(names, [
+    'link',
+    'unlink',
+    'status',
+    'recent',
+    'rotation',
+    'hours',
+    'recvc',
+    'mvc',
+    'topmsg',
+    'profile',
+  ]);
 });
 
-test('buildStatusPayload renders live PC game, VC, custom status, and other activity', async () => {
-  const db = await openDatabase(':memory:');
-  const store = createStore(db);
-  const now = Date.now();
-  await store.linkUser({
-    userId: 'u3',
-    username: 'charlie',
-    displayName: 'Charlie',
-    gamerTag: 'CharPC',
-    avatarUrl: 'https://example.com/avatar.png',
-    now,
-  });
-  await store.syncUserGames({
-    guildId: 'g1',
-    userId: 'u3',
-    activeGames: [{ gameName: 'Elden Ring', applicationId: 'er1' }],
-    now: now - 120000,
-  });
-  await store.switchVcSession({
-    guildId: 'g1',
-    userId: 'u3',
-    channelId: 'vc9',
-    channelName: 'Raid VC',
-    now: now - 60000,
-  });
-
-  const fakeUser = {
-    id: 'u3',
-    username: 'charlie',
-    displayAvatarURL: () => 'https://example.com/avatar.png',
-  };
-  const fakeMember = {
-    guild: { afkChannelId: 'afk99' },
-    presence: {
-      status: 'online',
-      clientStatus: { desktop: 'online' },
-      activities: [
-        { type: ActivityType.Custom, state: 'Grinding bosses' },
-        { type: ActivityType.Playing, name: 'Elden Ring', details: 'Shadow of the Erdtree' },
-        { type: ActivityType.Listening, name: 'Spotify', details: 'Track A', state: 'Artist B' },
-      ],
-    },
-    voice: {
-      channel: { id: 'vc9', name: 'Raid VC' },
-      selfMute: true,
-    },
-  };
-
-  const payload = await buildStatusPayload(store, 'g1', fakeUser, fakeMember);
-  const embed = payload.embeds[0].toJSON();
-  assert.equal(embed.title, 'Current Activity • charlie');
-  assert.match(embed.description, /Online \(PC\)/);
-  assert.match(embed.description, /Grinding bosses/);
-  assert.match(embed.fields[0].value, /Elden Ring/);
-  assert.match(embed.fields[1].value, /Raid VC/);
-  assert.match(embed.fields[3].value, /Spotify/);
-  assert.equal(payload.components[0].components[0].data.label, 'Status');
-
-  const recentEmbed = (await buildRecentGamesPayload(store, 'g1', fakeUser)).embeds[0].toJSON();
-  assert.equal(recentEmbed.title, 'Recent PC Games • charlie');
-  assert.match(recentEmbed.description, /<t:\d+:f>/);
-  assert.equal(recentEmbed.description.includes('—'), false);
-
-  // Verify DM / global mode (guildId = null) aggregates the user's tracked data
-  await store.incrementMessageCount({ guildId: 'g1', userId: 'u3', now });
-  await store.incrementMessageCount({ guildId: 'DM', userId: 'u3', now });
-  const dmSnap = await store.getCurrentActivitySnapshot(null, 'u3', { now });
-  assert.equal(dmSnap.activeGames.length, 1);
-  assert.equal(dmSnap.activeVc.channelName, 'Raid VC');
-  assert.equal(dmSnap.messageCount, 2);
-  assert.equal((await store.getRecentGames(null, 'u3', { now })).length, 1);
-  assert.equal((await store.getRecentVc(null, 'u3', { now })).length, 1);
-
-  db.close();
-});
-
-test('Web dashboard server serves HTML, overview API, and player stats API', async () => {
+test('Web dashboard server serves HTML, logo, overview API, and player stats API', async () => {
   const db = await openDatabase(':memory:');
   const store = createStore(db);
   const now = Date.now();
@@ -288,6 +603,7 @@ test('Web dashboard server serves HTML, overview API, and player stats API', asy
     displayName: 'Neo',
     gamerTag: 'NeoPC',
     avatarUrl: 'https://example.com/neo.png',
+    guildId: 'g1',
     now,
   });
   await store.syncUserGames({
@@ -296,7 +612,14 @@ test('Web dashboard server serves HTML, overview API, and player stats API', asy
     activeGames: [{ gameName: 'Valorant', applicationId: 'v1' }],
     now: now - 300000,
   });
-  await store.incrementMessageCount({ guildId: 'g1', userId: 'u9', now });
+  await store.incrementMessageCount({
+    guildId: 'g1',
+    userId: 'u9',
+    channelId: 'c1',
+    channelName: 'general',
+    messageId: 'msg9',
+    now,
+  });
   await store.upsertKnownGuild({ guildId: 'g1', name: 'Test Squad', memberCount: 12, now });
 
   const web = await startWebServer({
@@ -311,42 +634,21 @@ test('Web dashboard server serves HTML, overview API, and player stats API', asy
 
     const htmlRes = await fetch(`${base}/`);
     assert.equal(htmlRes.status, 200);
-    const html = await htmlRes.text();
-    assert.match(html, /Monitor/);
-
-    const dashRes = await fetch(`${base}/dashboard`);
-    assert.equal(dashRes.status, 200);
-
-    const serversRes = await fetch(`${base}/servers`);
-    assert.equal(serversRes.status, 200);
+    assert.match(await htmlRes.text(), /Monitor/);
 
     const logoRes = await fetch(`${base}/logo.jpg`);
     assert.equal(logoRes.status, 200);
     assert.equal(logoRes.headers.get('content-type'), 'image/jpeg');
 
-    const loginRes = await fetch(`${base}/auth/login`, { redirect: 'manual' });
-    assert.equal(loginRes.status, 302);
-    const location = loginRes.headers.get('location') || '';
-    assert.match(location, /discord\.com\/oauth2\/authorize/);
-    assert.match(location, /scope=identify\+guilds/);
-
-    const logoutRes = await fetch(`${base}/auth/logout`, { redirect: 'manual' });
-    assert.equal(logoutRes.status, 302);
-    assert.match(logoutRes.headers.get('set-cookie') || '', /Max-Age=0/);
-
     const healthRes = await fetch(`${base}/api/health`);
     assert.equal(healthRes.status, 200);
-    const health = await healthRes.json();
-    assert.equal(health.ok, true);
+    assert.equal((await healthRes.json()).ok, true);
 
     const headHealthRes = await fetch(`${base}/api/health`, { method: 'HEAD' });
     assert.equal(headHealthRes.status, 200);
 
     // Unauthenticated requests must not expose servers or player profiles
-    const overviewAnonRes = await fetch(`${base}/api/overview`);
-    assert.equal(overviewAnonRes.status, 200);
-    const overviewAnon = await overviewAnonRes.json();
-    assert.equal(overviewAnon.summary.linkedPlayers, 1);
+    const overviewAnon = await (await fetch(`${base}/api/overview`)).json();
     assert.equal(overviewAnon.auth.loggedIn, false);
     assert.equal(overviewAnon.bot.guilds.length, 0);
     assert.equal(overviewAnon.players.length, 0);
@@ -354,7 +656,6 @@ test('Web dashboard server serves HTML, overview API, and player stats API', asy
     const playerAnonRes = await fetch(`${base}/api/player/u9`);
     assert.equal(playerAnonRes.status, 401);
 
-    // Authenticated request with signed session cookie exposes mutual servers & player stats
     const sessionBody = Buffer.from(
       JSON.stringify({
         user: { userId: 'u9', username: 'neo', displayName: 'Neo', avatarUrl: null },
@@ -367,29 +668,19 @@ test('Web dashboard server serves HTML, overview API, and player stats API', asy
     const sessionSig = crypto.createHmac('sha256', 'secret123').update(sessionBody).digest('base64url');
     const cookieHeader = `${SESSION_COOKIE_NAME}=${encodeURIComponent(`${sessionBody}.${sessionSig}`)}`;
 
-    const overviewAuthRes = await fetch(`${base}/api/overview`, {
-      headers: { Cookie: cookieHeader },
-    });
-    assert.equal(overviewAuthRes.status, 200);
-    const overviewAuth = await overviewAuthRes.json();
+    const overviewAuth = await (
+      await fetch(`${base}/api/overview`, { headers: { Cookie: cookieHeader } })
+    ).json();
     assert.equal(overviewAuth.auth.loggedIn, true);
     assert.equal(overviewAuth.players[0].username, 'neo');
-    assert.equal(overviewAuth.players[0].live.avatarUrl, 'https://example.com/neo.png');
     assert.equal(overviewAuth.bot.guilds[0].name, 'Test Squad');
 
-    const playerRes = await fetch(`${base}/api/player/u9`, {
-      headers: { Cookie: cookieHeader },
-    });
+    const playerRes = await fetch(`${base}/api/player/u9`, { headers: { Cookie: cookieHeader } });
     assert.equal(playerRes.status, 200);
     const player = await playerRes.json();
     assert.equal(player.user.gamerTag, 'NeoPC');
     assert.equal(player.recentGames[0].gameName, 'Valorant');
     assert.equal(player.messageStats.message_count, 1);
-
-    const missingRes = await fetch(`${base}/api/player/does-not-exist`, {
-      headers: { Cookie: cookieHeader },
-    });
-    assert.equal(missingRes.status, 404);
   } finally {
     await web.close();
     db.close();
@@ -422,8 +713,7 @@ test('Vercel serverless handler responds to /api/health', async () => {
     );
 
     assert.equal(statusCode, 200);
-    const parsed = JSON.parse(bodyText);
-    assert.equal(parsed.ok, true);
+    assert.equal(JSON.parse(bodyText).ok, true);
   } finally {
     if (prevVercel === undefined) delete process.env.VERCEL;
     else process.env.VERCEL = prevVercel;

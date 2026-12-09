@@ -5,13 +5,14 @@ A `discord.js` + SQLite bot that tracks PC gaming sessions, game rotation, highe
 ## Features & Commands
 - `/link [gamertag]` — Links your Discord account to enable tracking and opens an interactive command menu with action buttons.
 - `/unlink [clear_data]` — Unlinks your account (optionally clears your stored stats).
-- `/status [user]` — Shows current live status, active PC game, voice channel, and other Discord activity.
-- `/recent [user]` — Shows recent PC games played and session durations.
-- `/rotation [user] [days]` — Shows your most repetitive PC games by session count and total time.
-- `/hours [user]` — Shows your highest hours played per game and the server's top PC gamers.
-- `/recvc [user]` — Shows recent voice channel names and time spent.
-- `/mvc [user] [server]` — Shows most visited voice channels and peak VC timings (hours of day).
-- `/topmsg [user]` — Shows most messages sent in the server and your message count.
+- `/status [user]` — Shows live status, active PC game, desktop apps, voice channel, and tracking info.
+- `/recent [user] [page]` — Shows recent PC games played (5 per page with pagination and timestamps).
+- `/rotation [user] [days] [sort]` — Shows PC game rotation analytics with time filters (`7d`/`30d`/`90d`/`all`) and sorting.
+- `/hours [user] [period]` — Shows personal highest hours played and server-specific **Top Gamers** leaderboard.
+- `/recvc [user] [page]` — Shows recent voice channel sessions with join/leave timestamps and server names.
+- `/mvc [days]` — Shows server-specific **Most VC** leaderboard, top voice channels, and peak timings.
+- `/topmsg [user] [period] [view]` — Shows server-wide **Top Messages** leaderboard, channel analytics, and member stats.
+- `/profile [user]` — Shows combined player profile, achievements, weekly report, and activity summary.
 
 ## Setup
 1. Copy `.env.example` to `.env`:

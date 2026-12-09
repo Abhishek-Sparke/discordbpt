@@ -2,6 +2,7 @@ const {
   ActionRowBuilder,
   ButtonBuilder,
   ButtonStyle,
+  StringSelectMenuBuilder,
 } = require('discord.js');
 
 /**
@@ -58,7 +59,25 @@ function formatDateTime(epochMs) {
 }
 
 /**
- * Builds interactive quick-action buttons so linked users can trigger any stats view directly.
+ * Slices an array into a safe 1-indexed page.
+ */
+function paginateItems(items, requestedPage = 1, pageSize = 5) {
+  const safeList = Array.isArray(items) ? items : [];
+  const totalItems = safeList.length;
+  const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
+  const page = Math.min(Math.max(1, Number(requestedPage) || 1), totalPages);
+  const start = (page - 1) * pageSize;
+  return {
+    pageItems: safeList.slice(start, start + pageSize),
+    page,
+    totalPages,
+    totalItems,
+    startIndex: start,
+  };
+}
+
+/**
+ * Builds the preserved 7-button main dashboard navigation rows.
  */
 function buildActionMenuRows(targetUserId) {
   const row1 = new ActionRowBuilder().addComponents(
@@ -99,6 +118,61 @@ function buildActionMenuRows(targetUserId) {
 }
 
 /**
+ * Builds pagination, refresh, and optional back buttons for sub-views.
+ */
+function buildPaginationRow({
+  view,
+  targetUserId,
+  page = 1,
+  totalPages = 1,
+  paramA = '0',
+  paramB = '0',
+  includeBack = false,
+  backView = view,
+  backParamA = 'members',
+  backParamB = paramB,
+}) {
+  const buttons = [
+    new ButtonBuilder()
+      .setCustomId(`pg:${view}:${targetUserId}:${Math.max(1, page - 1)}:${paramA}:${paramB}:prev`)
+      .setLabel('◀ Previous')
+      .setStyle(ButtonStyle.Secondary)
+      .setDisabled(page <= 1),
+    new ButtonBuilder()
+      .setCustomId(`pg:${view}:${targetUserId}:${Math.min(totalPages, page + 1)}:${paramA}:${paramB}:next`)
+      .setLabel('Next ▶')
+      .setStyle(ButtonStyle.Secondary)
+      .setDisabled(page >= totalPages),
+    new ButtonBuilder()
+      .setCustomId(`pg:${view}:${targetUserId}:${page}:${paramA}:${paramB}:refresh`)
+      .setLabel('Refresh')
+      .setStyle(ButtonStyle.Secondary),
+  ];
+
+  if (includeBack) {
+    buttons.push(
+      new ButtonBuilder()
+        .setCustomId(`pg:${backView}:${targetUserId}:1:${backParamA}:${backParamB}:back`)
+        .setLabel('Back')
+        .setStyle(ButtonStyle.Primary)
+    );
+  }
+
+  return new ActionRowBuilder().addComponents(...buttons);
+}
+
+/**
+ * Builds a single-select menu row for time filters, sort orders, or sub-views.
+ */
+function buildSelectRow(customId, placeholder, options) {
+  const menu = new StringSelectMenuBuilder()
+    .setCustomId(customId)
+    .setPlaceholder(placeholder)
+    .addOptions(options);
+  return new ActionRowBuilder().addComponents(menu);
+}
+
+/**
  * Builds a single "Link Account" button for users who have not linked yet.
  */
 function buildLinkPromptRow() {
@@ -116,6 +190,9 @@ module.exports = {
   formatHourRange,
   formatRelativeTimestamp,
   formatDateTime,
+  paginateItems,
   buildActionMenuRows,
+  buildPaginationRow,
+  buildSelectRow,
   buildLinkPromptRow,
 };

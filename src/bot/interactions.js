@@ -1,0 +1,244 @@
+const { MessageFlags } = require('discord.js');
+const { resolveGuildMember } = require('../commands/helpers');
+const { performLink } = require('../commands/link');
+const {
+  buildUnlinkedNotice,
+  buildLinkSuccessPayload,
+  buildStatusPayload,
+  buildRecentGamesPayload,
+  buildRotationPayload,
+  buildHoursPayload,
+  buildRecentVcPayload,
+  buildMostVcPayload,
+  buildTopMsgPayload,
+} = require('../utils/views');
+
+const PUBLIC_SERVER_VIEWS = new Set(['hours', 'mvc', 'topmsg']);
+
+async function renderViewPayload({
+  viewName,
+  store,
+  interaction,
+  targetUser,
+  options = {},
+}) {
+  const guildId = interaction.guildId || null;
+  const guildName = interaction.guild?.name || null;
+
+  switch (viewName) {
+    case 'status': {
+      const member = await resolveGuildMember(interaction.client, interaction.guild, targetUser.id);
+      return buildStatusPayload(store, guildId, targetUser, member);
+    }
+    case 'recent':
+      return buildRecentGamesPayload(store, guildId, targetUser, {
+        page: options.page || 1,
+        pageSize: 5,
+      });
+    case 'rotation':
+      return buildRotationPayload(store, guildId, targetUser, {
+        days: options.days ?? 30,
+        sortBy: options.sortBy || 'sessions',
+        page: options.page || 1,
+        pageSize: 5,
+      });
+    case 'hours': {
+      const isTargetLinked = await store.isUserLinked(targetUser.id);
+      return buildHoursPayload(store, guildId, targetUser, {
+        days: options.days ?? 0,
+        guildName,
+        isTargetLinked,
+      });
+    }
+    case 'recvc':
+      return buildRecentVcPayload(store, guildId, targetUser, {
+        page: options.page || 1,
+        pageSize: 5,
+      });
+    case 'mvc':
+      return buildMostVcPayload(store, guildId, targetUser, {
+        days: options.days ?? 0,
+        page: options.page || 1,
+        guildName,
+      });
+    case 'topmsg':
+      return buildTopMsgPayload(store, guildId, targetUser, {
+        period: options.period || 'all',
+        subView: options.subView || 'members',
+        page: options.page || 1,
+        inspectUserId: options.inspectUserId || null,
+        guildName,
+        guild: interaction.guild || null,
+      });
+    default:
+      return null;
+  }
+}
+
+async function resolveInteractiveTargetAndAuth(interaction, store, viewName, targetUserId) {
+  const isServerPublicView = Boolean(interaction.guildId) && PUBLIC_SERVER_VIEWS.has(viewName);
+
+  if (!isServerPublicView && !(await store.isUserLinked(interaction.user.id))) {
+    await interaction.reply(buildUnlinkedNotice(interaction.user, true));
+    return null;
+  }
+
+  const targetUser =
+    targetUserId === interaction.user.id
+      ? interaction.user
+      : await interaction.client.users.fetch(targetUserId).catch(() => null);
+
+  if (!targetUser) {
+    await interaction.reply(buildUnlinkedNotice(interaction.user, true));
+    return null;
+  }
+
+  if (!isServerPublicView && !(await store.isUserLinked(targetUser.id))) {
+    await interaction.reply(
+      buildUnlinkedNotice(targetUser, targetUser.id === interaction.user.id)
+    );
+    return null;
+  }
+
+  return targetUser;
+}
+
+async function respondToComponent(interaction, targetUserId, payload) {
+  const originalOwnerId = interaction.message?.interactionMetadata?.user?.id || null;
+  const canEditInPlace =
+    interaction.user.id === targetUserId || interaction.user.id === originalOwnerId;
+
+  if (canEditInPlace) {
+    await interaction.update(payload);
+  } else {
+    await interaction.reply({ ...payload, flags: MessageFlags.Ephemeral });
+  }
+}
+
+async function handleButtonInteraction(interaction, store) {
+  if (interaction.customId === 'action:link_self') {
+    const payload = await performLink(interaction, store);
+    await interaction.reply(payload);
+    return;
+  }
+
+  if (interaction.customId.startsWith('cmd:')) {
+    const [, viewName, targetUserId] = interaction.customId.split(':');
+    const targetUser = await resolveInteractiveTargetAndAuth(
+      interaction,
+      store,
+      viewName,
+      targetUserId
+    );
+    if (!targetUser) return;
+
+    const payload = await renderViewPayload({ viewName, store, interaction, targetUser });
+    if (!payload) return;
+    await respondToComponent(interaction, targetUserId, payload);
+    return;
+  }
+
+  if (interaction.customId.startsWith('pg:')) {
+    const [, viewName, targetUserId, pageStr, paramA, paramB] = interaction.customId.split(':');
+    const targetUser = await resolveInteractiveTargetAndAuth(
+      interaction,
+      store,
+      viewName,
+      targetUserId
+    );
+    if (!targetUser) return;
+
+    const page = Math.max(1, Number.parseInt(pageStr, 10) || 1);
+    const options = { page };
+    if (viewName === 'rotation') {
+      options.days = Number.parseInt(paramA, 10);
+      if (Number.isNaN(options.days)) options.days = 30;
+      options.sortBy = paramB || 'sessions';
+    } else if (viewName === 'hours' || viewName === 'mvc') {
+      options.days = Number.parseInt(paramA, 10);
+      if (Number.isNaN(options.days)) options.days = 0;
+    } else if (viewName === 'topmsg') {
+      options.subView = paramA || 'members';
+      options.period = paramB || 'all';
+    }
+
+    const payload = await renderViewPayload({ viewName, store, interaction, targetUser, options });
+    if (!payload) return;
+    await respondToComponent(interaction, targetUserId, payload);
+  }
+}
+
+async function handleSelectMenuInteraction(interaction, store) {
+  if (!interaction.customId.startsWith('sel:')) return;
+
+  const [, viewName, targetUserId] = interaction.customId.split(':');
+  const selectedValue = interaction.values?.[0] || '';
+  const targetUser = await resolveInteractiveTargetAndAuth(
+    interaction,
+    store,
+    viewName,
+    targetUserId
+  );
+  if (!targetUser) return;
+
+  const options = { page: 1 };
+  if (viewName === 'rotation') {
+    const [daysStr, sortBy] = selectedValue.split(':');
+    const parsed = Number.parseInt(daysStr, 10);
+    options.days = Number.isNaN(parsed) ? 30 : parsed;
+    options.sortBy = sortBy || 'sessions';
+  } else if (viewName === 'hours' || viewName === 'mvc') {
+    const parsed = Number.parseInt(selectedValue, 10);
+    options.days = Number.isNaN(parsed) ? 0 : parsed;
+  } else if (viewName === 'topmsg') {
+    const [subView, period, inspectUserId] = selectedValue.split(':');
+    options.subView = subView || 'members';
+    options.period = period || 'all';
+    options.inspectUserId = inspectUserId || null;
+  }
+
+  const payload = await renderViewPayload({ viewName, store, interaction, targetUser, options });
+  if (!payload) return;
+  await respondToComponent(interaction, targetUserId, payload);
+}
+
+async function handleDirectMessage(message, store) {
+  if (message.guild || !message.author || message.author.bot || message.system) return;
+
+  const linkedUser = await store.getLinkedUser(message.author.id);
+  if (!linkedUser) {
+    const notice = buildUnlinkedNotice(message.author, true);
+    await message.reply({ embeds: notice.embeds, components: notice.components });
+    return;
+  }
+
+  const keyword = (message.content || '').trim().toLowerCase().replace(/^[!/]+/, '').split(/\s+/)[0];
+  const supported = new Set(['status', 'recent', 'rotation', 'hours', 'recvc', 'mvc', 'topmsg']);
+  if (supported.has(keyword)) {
+    const fakeInteraction = {
+      guildId: null,
+      guild: null,
+      client: message.client,
+      user: message.author,
+    };
+    const payload = await renderViewPayload({
+      viewName: keyword,
+      store,
+      interaction: fakeInteraction,
+      targetUser: message.author,
+    });
+    if (payload) {
+      await message.reply(payload);
+      return;
+    }
+  }
+
+  await message.reply(buildLinkSuccessPayload(message.author, linkedUser));
+}
+
+module.exports = {
+  handleButtonInteraction,
+  handleSelectMenuInteraction,
+  handleDirectMessage,
+  renderViewPayload,
+};
