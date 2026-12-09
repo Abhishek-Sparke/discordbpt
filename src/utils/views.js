@@ -324,19 +324,13 @@ async function buildRotationPayload(
     const activeBadge = g.isActive ? ' 🟢' : '';
     return (
       `**${rank}. ${g.gameName}**${activeBadge}\n` +
-      `└ **${g.playCount}** sessions · \`${formatHours(g.totalSeconds)}\` · avg \`${formatDuration(g.avgSessionSeconds)}\` · ${formatDateTime(g.lastPlayedAt)}`
+      `└ Total Played: \`${formatDuration(g.totalSeconds)}\` (${formatHours(g.totalSeconds)}) · ${formatDateTime(g.lastPlayedAt)}`
     );
   });
 
   const periodLabel = PERIOD_LABELS[String(days)] || `Last ${days} Days`;
   const sortLabel =
-    sortBy === 'hours' ? 'Highest Hours' : sortBy === 'recent' ? 'Recently Played' : 'Most Sessions';
-  const trendText =
-    s.trendPercent === null
-      ? 'N/A'
-      : s.trendPercent >= 0
-        ? `▲ +${s.trendPercent}% vs prior period`
-        : `▼ ${s.trendPercent}% vs prior period`;
+    sortBy === 'hours' ? 'Highest Hours' : sortBy === 'recent' ? 'Recently Played' : 'Most Played';
 
   const embed = applyStandardCardLayout(
     new EmbedBuilder()
@@ -348,12 +342,10 @@ async function buildRotationPayload(
           : `No PC games played in ${periodLabel.toLowerCase()}.`
       )
       .addFields({
-        name: 'Rotation Analytics',
+        name: 'Rotation Summary',
         value:
-          `• **Unique Games:** ${s.uniqueGames} · **Total Sessions:** ${s.totalSessions}\n` +
-          `• **Total Time:** \`${formatHours(s.totalSeconds)}\` · **Avg Session:** \`${formatDuration(s.avgSessionSeconds)}\`\n` +
-          `• **Top Game:** ${s.mostFrequentGame || 'None'} · **Most Active Day:** ${s.mostActiveDay || 'N/A'}\n` +
-          `• **Activity Trend:** ${trendText}`,
+          `• **Unique Games:** ${s.uniqueGames} · **Total Played:** \`${formatDuration(s.totalSeconds)}\` (${formatHours(s.totalSeconds)})\n` +
+          `• **Top Game:** ${s.mostFrequentGame || 'None'} · **Most Active Day:** ${s.mostActiveDay || 'N/A'}`,
       }),
     targetUser,
     `Sorted by: ${sortLabel} · Page ${paged.page}/${paged.totalPages}`
@@ -363,10 +355,10 @@ async function buildRotationPayload(
     `sel:rotation:${targetUser.id}`,
     `Filter: ${periodLabel} • ${sortLabel}`,
     [
-      { label: 'Last 7 Days • Most Sessions', value: '7:sessions', default: days === 7 && sortBy === 'sessions' },
-      { label: 'Last 30 Days • Most Sessions', value: '30:sessions', default: days === 30 && sortBy === 'sessions' },
-      { label: 'Last 90 Days • Most Sessions', value: '90:sessions', default: days === 90 && sortBy === 'sessions' },
-      { label: 'All Time • Most Sessions', value: '0:sessions', default: days === 0 && sortBy === 'sessions' },
+      { label: 'Last 7 Days • Most Played', value: '7:sessions', default: days === 7 && sortBy === 'sessions' },
+      { label: 'Last 30 Days • Most Played', value: '30:sessions', default: days === 30 && sortBy === 'sessions' },
+      { label: 'Last 90 Days • Most Played', value: '90:sessions', default: days === 90 && sortBy === 'sessions' },
+      { label: 'All Time • Most Played', value: '0:sessions', default: days === 0 && sortBy === 'sessions' },
       { label: `${periodLabel} • Highest Hours`, value: `${days}:hours`, default: sortBy === 'hours' },
       { label: `${periodLabel} • Recently Played`, value: `${days}:recent`, default: sortBy === 'recent' },
     ]

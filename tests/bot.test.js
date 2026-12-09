@@ -516,10 +516,13 @@ test('Phase 5 Scenarios 1-15: Server commands, 7 buttons, pagination, DM restric
   await handleButtonInteraction(recBtn, store);
   assert.match(recBtn.getUpdate().embeds[0].toJSON().footer.text, /Page 2\/2/);
 
-  // Scenario 4: Click Rotation + Filter Select
+  // Scenario 4: Click Rotation + Filter Select (shows Total Played per game; no Activity Trend, sessions, or avg)
   const rotBtn = makeComponentInteraction({ customId: 'cmd:rotation:u1', user: alice, guild: guildA, ownerId: 'u1', client });
   await handleButtonInteraction(rotBtn, store);
-  assert.match(rotBtn.getUpdate().embeds[0].toJSON().title, /Game Rotation/);
+  const rotEmbed = rotBtn.getUpdate().embeds[0].toJSON();
+  assert.match(rotEmbed.title, /Game Rotation/);
+  assert.match(rotEmbed.description, /Total Played:/);
+  assert.equal(/Activity Trend|sessions|Avg Session|\bavg\b/i.test(JSON.stringify(rotEmbed)), false);
   const rotSel = makeComponentInteraction({ customId: 'sel:rotation:u1', user: alice, guild: guildA, ownerId: 'u1', values: ['7:hours'], client });
   await handleSelectMenuInteraction(rotSel, store);
   assert.match(rotSel.getUpdate().embeds[0].toJSON().title, /Last 7 Days/);
