@@ -6,6 +6,10 @@ require('dotenv').config();
  */
 function getConfig() {
   const parsedPort = Number.parseInt(process.env.WEB_PORT || process.env.PORT || '3000', 10);
+  const parsedCooldown = Number.parseInt(process.env.MESSAGE_XP_COOLDOWN_SEC || '60', 10);
+  const parsedXpAmount = Number.parseInt(process.env.MESSAGE_XP_AMOUNT || '15', 10);
+  const xpEnabledRaw = (process.env.MESSAGE_XP_ENABLED || 'true').trim().toLowerCase();
+  const webhookRaw = (process.env.COUNT_WEBHOOK_MESSAGES || 'false').trim().toLowerCase();
   return {
     token: (process.env.DISCORD_TOKEN || '').trim(),
     clientId: (process.env.CLIENT_ID || '').trim(),
@@ -16,6 +20,10 @@ function getConfig() {
     tursoUrl: (process.env.TURSO_DATABASE_URL || '').trim(),
     tursoAuthToken: (process.env.TURSO_AUTH_TOKEN || '').trim(),
     webPort: Number.isFinite(parsedPort) && parsedPort > 0 ? parsedPort : 3000,
+    messageXpEnabled: xpEnabledRaw !== 'false' && xpEnabledRaw !== '0' && xpEnabledRaw !== 'no',
+    messageXpCooldownSeconds: Number.isFinite(parsedCooldown) && parsedCooldown >= 0 ? parsedCooldown : 60,
+    messageXpAmount: Number.isFinite(parsedXpAmount) && parsedXpAmount >= 0 ? parsedXpAmount : 15,
+    countWebhookMessages: webhookRaw === 'true' || webhookRaw === '1' || webhookRaw === 'yes',
   };
 }
 

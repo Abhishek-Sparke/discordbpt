@@ -11,12 +11,11 @@ module.exports = {
     .addStringOption((opt) =>
       opt
         .setName('period')
-        .setDescription('Time filter')
+        .setDescription('Leaderboard time filter')
         .addChoices(
-          { name: 'Today', value: 'today' },
-          { name: 'Last 7 days', value: '7d' },
-          { name: 'Last 30 days', value: '30d' },
-          { name: 'Last 90 days', value: '90d' },
+          { name: 'Daily (Today)', value: 'today' },
+          { name: 'Weekly (Last 7 days)', value: '7d' },
+          { name: 'Monthly (Last 30 days)', value: '30d' },
           { name: 'All time', value: 'all' }
         )
         .setRequired(false)

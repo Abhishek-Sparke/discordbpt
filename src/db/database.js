@@ -61,6 +61,44 @@ const SCHEMA_STATEMENTS = [
     last_message_at INTEGER NOT NULL,
     PRIMARY KEY (guild_id, user_id)
   )`,
+  `CREATE TABLE IF NOT EXISTS guild_message_settings (
+    guild_id TEXT PRIMARY KEY,
+    platform TEXT NOT NULL DEFAULT 'discord',
+    tracking_enabled INTEGER NOT NULL DEFAULT 1,
+    webhooks_enabled INTEGER NOT NULL DEFAULT 0,
+    xp_enabled INTEGER NOT NULL DEFAULT 1,
+    xp_cooldown_seconds INTEGER NOT NULL DEFAULT 60,
+    tracking_started_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS server_message_stats (
+    guild_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    username TEXT,
+    display_name TEXT,
+    avatar_url TEXT,
+    message_count INTEGER NOT NULL DEFAULT 0,
+    daily_count INTEGER NOT NULL DEFAULT 0,
+    weekly_count INTEGER NOT NULL DEFAULT 0,
+    monthly_count INTEGER NOT NULL DEFAULT 0,
+    daily_key TEXT,
+    weekly_key TEXT,
+    monthly_key TEXT,
+    total_xp INTEGER NOT NULL DEFAULT 0,
+    level INTEGER NOT NULL DEFAULT 0,
+    last_xp_at INTEGER,
+    last_message_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (guild_id, user_id)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_server_message_stats_rank
+    ON server_message_stats (guild_id, message_count DESC, last_message_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_server_message_stats_daily
+    ON server_message_stats (guild_id, daily_key, daily_count DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_server_message_stats_weekly
+    ON server_message_stats (guild_id, weekly_key, weekly_count DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_server_message_stats_monthly
+    ON server_message_stats (guild_id, monthly_key, monthly_count DESC)`,
   `CREATE TABLE IF NOT EXISTS known_guilds (
     guild_id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
@@ -152,6 +190,30 @@ async function openDatabase(targetOrConfig) {
       throw err;
     }
   }
+
+  // Safe migration: backfill any legacy message_counts into server_message_stats
+  // without fabricating XP/levels or removing legacy rows.
+  await db.execute(
+    `INSERT OR IGNORE INTO server_message_stats (
+      guild_id, user_id, username, display_name, avatar_url,
+      message_count, daily_count, weekly_count, monthly_count,
+      total_xp, level, last_xp_at, last_message_at, updated_at
+    )
+    SELECT
+      mc.guild_id,
+      mc.user_id,
+      lu.username,
+      lu.display_name,
+      lu.avatar_url,
+      mc.message_count,
+      0, 0, 0,
+      0, 0, NULL,
+      mc.last_message_at,
+      mc.last_message_at
+    FROM message_counts mc
+    LEFT JOIN linked_users lu ON lu.user_id = mc.user_id
+    WHERE mc.guild_id IS NOT NULL AND mc.guild_id != 'DM'`
+  );
 
   return db;
 }

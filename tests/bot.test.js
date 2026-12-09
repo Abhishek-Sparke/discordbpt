@@ -1,6 +1,9 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const { ActivityType, MessageFlags } = require('discord.js');
 
 const { openDatabase } = require('../src/db/database');
@@ -13,7 +16,7 @@ const {
 } = require('../src/trackers/pcGameDetector');
 const { handlePresenceUpdate } = require('../src/trackers/presenceTracker');
 const { handleVoiceStateUpdate } = require('../src/trackers/voiceTracker');
-const { handleMessageCreate } = require('../src/trackers/messageTracker');
+const { handleMessageCreate, handleGuildMessageInit } = require('../src/trackers/messageTracker');
 const { formatDuration, formatHours, formatHourRange } = require('../src/utils/formatters');
 const { commandList, commandMap } = require('../src/commands');
 const {
@@ -340,7 +343,59 @@ test('Trackers ignore unlinked users, bots, webhooks, and AFK channels', async (
   );
   assert.equal((await store.getRecentVc('g1', 'u2')).length, 0);
 
-  // Webhook ignored
+  // Unlinked member message is STILL counted automatically (no /link required for messages)
+  await handleMessageCreate(
+    {
+      id: 'm_unlinked',
+      guild: { id: 'g1' },
+      channel: { id: 'c1', name: 'general' },
+      author: { id: 'u_unlinked_msg', username: 'novalink', bot: false },
+      system: false,
+      createdTimestamp: Date.now(),
+    },
+    store
+  );
+  assert.equal((await store.getUserMessageStats('g1', 'u_unlinked_msg')).message_count, 1);
+
+  // Bot & Monitor's own messages & system messages ignored
+  await handleMessageCreate(
+    {
+      id: 'b1',
+      guild: { id: 'g1' },
+      channel: { id: 'c1', name: 'general' },
+      author: { id: 'bot1', username: 'OtherBot', bot: true },
+      system: false,
+      createdTimestamp: Date.now(),
+    },
+    store
+  );
+  await handleMessageCreate(
+    {
+      id: 'sys1',
+      guild: { id: 'g1' },
+      channel: { id: 'c1', name: 'general' },
+      author: { id: 'u2', username: 'bob', bot: false },
+      system: true,
+      createdTimestamp: Date.now(),
+    },
+    store
+  );
+  await handleMessageCreate(
+    {
+      id: 'self1',
+      guild: { id: 'g1' },
+      client: { user: { id: 'monitor_bot_id' } },
+      channel: { id: 'c1', name: 'general' },
+      author: { id: 'monitor_bot_id', username: 'Monitor', bot: false },
+      system: false,
+      createdTimestamp: Date.now(),
+    },
+    store
+  );
+  assert.equal((await store.getUserMessageStats('g1', 'bot1')).message_count, 0);
+  assert.equal((await store.getUserMessageStats('g1', 'monitor_bot_id')).message_count, 0);
+
+  // Webhook ignored by default
   await handleMessageCreate(
     {
       id: 'w1',
@@ -507,7 +562,7 @@ test('Phase 5 Scenarios 1-15: Server commands, 7 buttons, pagination, DM restric
     client,
   });
   await handleSelectMenuInteraction(msgChSel, store);
-  assert.match(msgChSel.getUpdate().embeds[0].toJSON().title, /Channel Analytics/);
+  assert.match(msgChSel.getUpdate().embeds[0].toJSON().title, /Top Channels • Guild Alpha/);
 
   // Clicking Status from a PUBLIC Top Messages card opens an EPHEMERAL view only for the clicker
   const statusFromPublicBtn = makeComponentInteraction({
@@ -563,7 +618,7 @@ test('Phase 5 Scenarios 1-15: Server commands, 7 buttons, pagination, DM restric
   await commandMap.get('topmsg').execute(dmMsgCmd, store);
   assert.match(
     dmMsgCmd.getReply().embeds[0].toJSON().description,
-    /Message analytics are only available inside a linked Discord server\./
+    /Top Messages is available inside a Discord server\./
   );
 
   // Scenario 15: Concurrent button click on non-topmsg view by another user returns ephemeral reply instead of overwriting
@@ -763,5 +818,222 @@ test('Vercel serverless handler responds to /api/health', async () => {
     else process.env.TURSO_DATABASE_URL = prevTursoUrl;
     if (prevTursoToken === undefined) delete process.env.TURSO_AUTH_TOKEN;
     else process.env.TURSO_AUTH_TOKEN = prevTursoToken;
+  }
+});
+
+test('Top Messages Redesign: automatic unlinked tracking, XP cooldowns, guild isolation, pagination & restart persistence', async () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'monitor-msg-'));
+  const dbFile = path.join(tempDir, 'restart-test.db');
+
+  try {
+    let db = await openDatabase(dbFile);
+    let store = createStore(db);
+
+    const guildOne = { id: 'srv_one', name: 'Arcade Realm', iconURL: () => null };
+    const guildTwo = { id: 'srv_two', name: 'Chill Lounge', iconURL: () => null };
+
+    // 1. Bot joins a new server -> automatically initializes message tracking
+    const settings = await handleGuildMessageInit(guildOne, store);
+    assert.equal(settings.guildId, 'srv_one');
+    assert.equal(settings.trackingEnabled, true);
+
+    const t0 = Date.now() - 120 * 1000;
+    const config = { messageXpEnabled: true, messageXpCooldownSeconds: 60, messageXpAmount: 20 };
+
+    // 2-6. Unlinked members send messages without /link -> counts & XP update and appear on leaderboard
+    const unlinkedAlice = makeUser('m_alice', 'unlinked_alice');
+    const unlinkedBob = makeUser('m_bob', 'unlinked_bob');
+    const fakeClient = {
+      user: { id: 'bot_monitor' },
+      users: { cache: new Map(), fetch: async () => null },
+    };
+
+    await handleMessageCreate(
+      {
+        id: 'ev1',
+        guild: guildOne,
+        client: fakeClient,
+        channel: { id: 'ch_main', name: 'general' },
+        author: unlinkedAlice,
+        member: { displayName: 'Alice Gamer' },
+        system: false,
+        createdTimestamp: t0,
+      },
+      store,
+      config
+    );
+    // Spam message 10s later (inside 60s XP cooldown): message count increases to 2, XP stays at 20
+    await handleMessageCreate(
+      {
+        id: 'ev2',
+        guild: guildOne,
+        client: fakeClient,
+        channel: { id: 'ch_main', name: 'general' },
+        author: unlinkedAlice,
+        member: { displayName: 'Alice Gamer' },
+        system: false,
+        createdTimestamp: t0 + 10 * 1000,
+      },
+      store,
+      config
+    );
+    // Message 70s later (past cooldown): count = 3, XP = 40
+    await handleMessageCreate(
+      {
+        id: 'ev3',
+        guild: guildOne,
+        client: fakeClient,
+        channel: { id: 'ch_main', name: 'general' },
+        author: unlinkedAlice,
+        member: { displayName: 'Alice Gamer' },
+        system: false,
+        createdTimestamp: t0 + 70 * 1000,
+      },
+      store,
+      config
+    );
+    // Another unlinked member sends a message
+    await handleMessageCreate(
+      {
+        id: 'ev4',
+        guild: guildOne,
+        client: fakeClient,
+        channel: { id: 'ch_main', name: 'general' },
+        author: unlinkedBob,
+        member: { displayName: 'Bob Chat' },
+        system: false,
+        createdTimestamp: t0 + 80 * 1000,
+      },
+      store,
+      config
+    );
+    // Bot message excluded
+    await handleMessageCreate(
+      {
+        id: 'ev_bot',
+        guild: guildOne,
+        client: fakeClient,
+        channel: { id: 'ch_main', name: 'general' },
+        author: { id: 'some_bot', username: 'HelperBot', bot: true },
+        system: false,
+        createdTimestamp: t0 + 85 * 1000,
+      },
+      store,
+      config
+    );
+
+    // Neither Alice nor Bob called /link
+    assert.equal(await store.isUserLinked('m_alice'), false);
+    assert.equal(await store.isUserLinked('m_bob'), false);
+
+    const statsAlice = await store.getUserMessageStats('srv_one', 'm_alice');
+    assert.equal(statsAlice.message_count, 3);
+    assert.equal(statsAlice.total_xp, 40); // Anti-spam cooldown prevented 3rd XP award
+
+    // 7-8. Alice sends messages in a second guild -> isolated per guild
+    await handleGuildMessageInit(guildTwo, store);
+    await handleMessageCreate(
+      {
+        id: 'ev_g2_1',
+        guild: guildTwo,
+        client: fakeClient,
+        channel: { id: 'ch_two', name: 'lobby' },
+        author: unlinkedAlice,
+        member: { displayName: 'Alice Gamer' },
+        system: false,
+        createdTimestamp: t0 + 90 * 1000,
+      },
+      store,
+      config
+    );
+
+    const g1Analytics = await store.getTopMessagesAnalytics('srv_one');
+    const g2Analytics = await store.getTopMessagesAnalytics('srv_two');
+    assert.equal(g1Analytics.summary.totalMessages, 4);
+    assert.equal(g1Analytics.summary.totalMembers, 2);
+    assert.equal(g1Analytics.leaderboard[0].userId, 'm_alice');
+    assert.equal(g1Analytics.leaderboard[0].messageCount, 3);
+    assert.equal(g2Analytics.summary.totalMessages, 1);
+    assert.equal(g2Analytics.summary.totalMembers, 1);
+
+    // 10-11. Multiple unlinked users add up to 12 members -> pagination works across pages
+    for (let i = 1; i <= 10; i += 1) {
+      await handleMessageCreate(
+        {
+          id: `ev_extra_${i}`,
+          guild: guildOne,
+          client: fakeClient,
+          channel: { id: 'ch_main', name: 'general' },
+          author: { id: `m_extra_${i}`, username: `member${i}`, bot: false, displayAvatarURL: () => null },
+          member: { displayName: `Member ${i}` },
+          system: false,
+          createdTimestamp: t0 + i * 100,
+        },
+        store,
+        config
+      );
+    }
+
+    const page1Cmd = makeCommandInteraction({ commandName: 'topmsg', user: unlinkedBob, guild: guildOne, client: fakeClient });
+    await commandMap.get('topmsg').execute(page1Cmd, store);
+    const p1Reply = page1Cmd.getReply();
+    assert.equal(p1Reply.flags, undefined); // Public to server
+    const p1Embed = p1Reply.embeds[0].toJSON();
+    assert.equal(p1Embed.title, 'Top Messages • Arcade Realm');
+    assert.match(p1Embed.description, /Alice Gamer.*\*\*3\*\* messages/);
+    assert.match(p1Embed.footer.text, /Page 1\/2/);
+
+    // Different user clicks Next ▶ -> works cleanly and produces Page 2/2
+    const nextBtn = makeComponentInteraction({
+      customId: 'pg:topmsg:m_bob:2:members:all:next',
+      user: unlinkedAlice,
+      guild: guildOne,
+      ownerId: 'm_bob',
+      isSourceEphemeral: false,
+      client: fakeClient,
+    });
+    await handleButtonInteraction(nextBtn, store);
+    const nextPayload = nextBtn.getReply() || nextBtn.getUpdate();
+    assert.match(nextPayload.embeds[0].toJSON().footer.text, /Page 2\/2/);
+
+    // 12. DM restriction
+    const dmCmd = makeCommandInteraction({ commandName: 'topmsg', user: unlinkedAlice, guild: null, client: fakeClient });
+    await commandMap.get('topmsg').execute(dmCmd, store);
+    assert.match(
+      dmCmd.getReply().embeds[0].toJSON().description,
+      /^Top Messages is available inside a Discord server\.$/
+    );
+
+    // 13. Bot restarts without losing statistics
+    db.close();
+    db = await openDatabase(dbFile);
+    store = createStore(db);
+    const afterRestart = await store.getTopMessagesAnalytics('srv_one');
+    assert.equal(afterRestart.summary.totalMessages, 14);
+    assert.equal(afterRestart.summary.totalMembers, 12);
+    assert.equal(afterRestart.leaderboard[0].userId, 'm_alice');
+    assert.equal(afterRestart.leaderboard[0].totalXp, 40);
+
+    // 14. Legacy message_counts safe migration preserves counts without fabricating XP/levels
+    await db.execute({
+      sql: `INSERT OR IGNORE INTO message_counts (guild_id, user_id, message_count, last_message_at)
+            VALUES (?, ?, ?, ?)`,
+      args: ['srv_one', 'legacy_user', 250, t0],
+    });
+    db.close();
+    db = await openDatabase(dbFile);
+    store = createStore(db);
+    const legacyMigrated = await store.getUserMessageStats('srv_one', 'legacy_user');
+    assert.equal(legacyMigrated.message_count, 250);
+    assert.equal(legacyMigrated.total_xp, 0);
+    assert.equal(legacyMigrated.level, 0);
+
+    db.close();
+  } finally {
+    try {
+      fs.rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    } catch {
+      // Windows may briefly hold SQLite WAL handle after close
+    }
   }
 });

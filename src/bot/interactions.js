@@ -83,14 +83,18 @@ async function resolveInteractiveTargetAndAuth(interaction, store, viewName, tar
     return null;
   }
 
-  const targetUser =
+  let targetUser =
     targetUserId === interaction.user.id
       ? interaction.user
       : await interaction.client.users.fetch(targetUserId).catch(() => null);
 
   if (!targetUser) {
-    await interaction.reply(buildUnlinkedNotice(interaction.user, true));
-    return null;
+    if (isServerPublicView) {
+      targetUser = interaction.user;
+    } else {
+      await interaction.reply(buildUnlinkedNotice(interaction.user, true));
+      return null;
+    }
   }
 
   if (!isServerPublicView && !(await store.isUserLinked(targetUser.id))) {
@@ -162,13 +166,18 @@ async function handleButtonInteraction(interaction, store) {
 
   if (interaction.customId.startsWith('pg:')) {
     const [, viewName, targetUserId, pageStr, paramA, paramB] = interaction.customId.split(':');
-    const targetUser = await resolveInteractiveTargetAndAuth(
+    const resolvedTarget = await resolveInteractiveTargetAndAuth(
       interaction,
       store,
       viewName,
       targetUserId
     );
-    if (!targetUser) return;
+    if (!resolvedTarget) return;
+
+    const originalOwnerId = interaction.message?.interactionMetadata?.user?.id || null;
+    const isOwner = interaction.user.id === targetUserId || interaction.user.id === originalOwnerId;
+    const renderTarget =
+      viewName === 'topmsg' && !isOwner && interaction.guildId ? interaction.user : resolvedTarget;
 
     const page = Math.max(1, Number.parseInt(pageStr, 10) || 1);
     const options = { page };
@@ -184,7 +193,13 @@ async function handleButtonInteraction(interaction, store) {
       options.period = paramB || 'all';
     }
 
-    const payload = await renderViewPayload({ viewName, store, interaction, targetUser, options });
+    const payload = await renderViewPayload({
+      viewName,
+      store,
+      interaction,
+      targetUser: renderTarget,
+      options,
+    });
     if (!payload) return;
     await respondToComponent(interaction, viewName, targetUserId, payload);
   }

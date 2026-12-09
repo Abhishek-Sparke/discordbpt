@@ -1,4 +1,5 @@
 const { isDesktopApplication } = require('../trackers/pcGameDetector');
+const { computeLevelProgress } = require('../utils/levels');
 
 const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const CACHE_TTL_MS = 10 * 1000;
@@ -6,6 +7,28 @@ const CACHE_TTL_MS = 10 * 1000;
 function getLocalStartOfDay(epochMs) {
   const d = new Date(epochMs);
   return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+}
+
+function getDayKey(epochMs) {
+  const d = new Date(epochMs);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function getWeekKey(epochMs) {
+  const d = new Date(epochMs);
+  const diffToMonday = (d.getDay() + 6) % 7;
+  const monday = new Date(d.getFullYear(), d.getMonth(), d.getDate() - diffToMonday);
+  return getDayKey(monday.getTime());
+}
+
+function getMonthKey(epochMs) {
+  const d = new Date(epochMs);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  return `${y}-${m}`;
 }
 
 function clipSeconds(startedAt, endedAt, windowStart, now) {
@@ -93,13 +116,12 @@ function createStore(db) {
     );
     if (direct) return true;
 
-    // Backfill membership for users who already have tracked history in this guild.
-    const [gRow, vRow, mRow] = await Promise.all([
+    // Backfill membership for users who already have tracked game or VC history in this guild.
+    const [gRow, vRow] = await Promise.all([
       queryOne('SELECT 1 AS ok FROM game_sessions WHERE guild_id = ? AND user_id = ? LIMIT 1', [guildId, userId]),
       queryOne('SELECT 1 AS ok FROM vc_sessions WHERE guild_id = ? AND user_id = ? LIMIT 1', [guildId, userId]),
-      queryOne('SELECT 1 AS ok FROM message_counts WHERE guild_id = ? AND user_id = ? LIMIT 1', [guildId, userId]),
     ]);
-    if (gRow || vRow || mRow) {
+    if (gRow || vRow) {
       await ensureGuildLink({ guildId, userId });
       return true;
     }
@@ -225,6 +247,57 @@ function createStore(db) {
   async function getGuildNameMap() {
     const rows = await listKnownGuilds();
     return new Map(rows.map((g) => [g.id, g.name]));
+  }
+
+  async function initializeGuildMessageTracking(
+    guildId,
+    {
+      platform = 'discord',
+      trackingEnabled = true,
+      webhooksEnabled = false,
+      xpEnabled = true,
+      xpCooldownSeconds = 60,
+      now = Date.now(),
+    } = {}
+  ) {
+    if (!guildId || guildId === 'DM') return null;
+    await run(
+      `INSERT OR IGNORE INTO guild_message_settings
+       (guild_id, platform, tracking_enabled, webhooks_enabled, xp_enabled, xp_cooldown_seconds, tracking_started_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        guildId,
+        platform,
+        trackingEnabled ? 1 : 0,
+        webhooksEnabled ? 1 : 0,
+        xpEnabled ? 1 : 0,
+        xpCooldownSeconds,
+        now,
+        now,
+      ]
+    );
+    return getGuildMessageSettings(guildId);
+  }
+
+  async function getGuildMessageSettings(guildId) {
+    if (!guildId || guildId === 'DM') return null;
+    const row = await queryOne(
+      `SELECT guild_id, platform, tracking_enabled, webhooks_enabled, xp_enabled, xp_cooldown_seconds, tracking_started_at, updated_at
+       FROM guild_message_settings
+       WHERE guild_id = ?`,
+      [guildId]
+    );
+    if (!row) return null;
+    return {
+      guildId: row.guild_id,
+      platform: row.platform || 'discord',
+      trackingEnabled: Number(row.tracking_enabled) === 1,
+      webhooksEnabled: Number(row.webhooks_enabled) === 1,
+      xpEnabled: Number(row.xp_enabled) === 1,
+      xpCooldownSeconds: Number(row.xp_cooldown_seconds ?? 60),
+      trackingStartedAt: Number(row.tracking_started_at),
+      updatedAt: Number(row.updated_at),
+    };
   }
 
   async function isUserLinked(userId) {
@@ -393,16 +466,36 @@ function createStore(db) {
   async function incrementMessageCount({
     guildId,
     userId,
+    username = null,
+    displayName = null,
+    avatarUrl = null,
     channelId = 'unknown',
     channelName = 'general',
     messageId = null,
     now = Date.now(),
+    xpEnabled = true,
+    xpCooldownMs = 60 * 1000,
+    xpAmount = 15,
+    platform = 'discord',
   }) {
-    if (guildId && guildId !== 'DM') {
-      await ensureGuildLink({ guildId, userId, now });
+    if (!guildId || guildId === 'DM' || !userId) {
+      return { counted: false };
     }
 
+    const dayKey = getDayKey(now);
+    const weekKey = getWeekKey(now);
+    const monthKey = getMonthKey(now);
+    let counted = false;
+
     await withWriteTx(async (tx) => {
+      await run(
+        `INSERT OR IGNORE INTO guild_message_settings
+         (guild_id, platform, tracking_enabled, webhooks_enabled, xp_enabled, xp_cooldown_seconds, tracking_started_at, updated_at)
+         VALUES (?, ?, 1, 0, 1, 60, ?, ?)`,
+        [guildId, platform, now, now],
+        tx
+      );
+
       if (messageId) {
         const res = await run(
           `INSERT OR IGNORE INTO message_events (guild_id, user_id, channel_id, channel_name, message_id, created_at)
@@ -422,6 +515,95 @@ function createStore(db) {
         );
       }
 
+      const existing = await queryOne(
+        `SELECT message_count, daily_count, weekly_count, monthly_count,
+                daily_key, weekly_key, monthly_key,
+                total_xp, level, last_xp_at, last_message_at,
+                username, display_name, avatar_url
+         FROM server_message_stats
+         WHERE guild_id = ? AND user_id = ?`,
+        [guildId, userId],
+        tx
+      );
+
+      const nextDaily = existing && existing.daily_key === dayKey ? Number(existing.daily_count || 0) + 1 : 1;
+      const nextWeekly = existing && existing.weekly_key === weekKey ? Number(existing.weekly_count || 0) + 1 : 1;
+      const nextMonthly = existing && existing.monthly_key === monthKey ? Number(existing.monthly_count || 0) + 1 : 1;
+      const nextTotal = Number(existing?.message_count || 0) + 1;
+
+      const prevXp = Number(existing?.total_xp || 0);
+      const prevLevel = Number(existing?.level || 0);
+      const prevLastXpAt = existing?.last_xp_at !== null && existing?.last_xp_at !== undefined
+        ? Number(existing.last_xp_at)
+        : null;
+
+      let nextXp = prevXp;
+      let nextLevel = prevLevel;
+      let nextLastXpAt = prevLastXpAt;
+
+      const canAwardXp =
+        Boolean(xpEnabled) &&
+        xpAmount > 0 &&
+        (prevLastXpAt === null || now - prevLastXpAt >= xpCooldownMs);
+
+      if (canAwardXp) {
+        nextXp = prevXp + xpAmount;
+        nextLevel = computeLevelProgress(nextXp).level;
+        nextLastXpAt = now;
+      }
+
+      const nextUsername = username || existing?.username || null;
+      const nextDisplayName = displayName || existing?.display_name || nextUsername || null;
+      const nextAvatarUrl = avatarUrl || existing?.avatar_url || null;
+      const nextLastMessageAt = Math.max(Number(existing?.last_message_at || 0), now);
+
+      await run(
+        `INSERT INTO server_message_stats (
+          guild_id, user_id, username, display_name, avatar_url,
+          message_count, daily_count, weekly_count, monthly_count,
+          daily_key, weekly_key, monthly_key,
+          total_xp, level, last_xp_at, last_message_at, updated_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(guild_id, user_id) DO UPDATE SET
+          username = COALESCE(excluded.username, server_message_stats.username),
+          display_name = COALESCE(excluded.display_name, server_message_stats.display_name),
+          avatar_url = COALESCE(excluded.avatar_url, server_message_stats.avatar_url),
+          message_count = excluded.message_count,
+          daily_count = excluded.daily_count,
+          weekly_count = excluded.weekly_count,
+          monthly_count = excluded.monthly_count,
+          daily_key = excluded.daily_key,
+          weekly_key = excluded.weekly_key,
+          monthly_key = excluded.monthly_key,
+          total_xp = excluded.total_xp,
+          level = excluded.level,
+          last_xp_at = excluded.last_xp_at,
+          last_message_at = excluded.last_message_at,
+          updated_at = excluded.updated_at`,
+        [
+          guildId,
+          userId,
+          nextUsername,
+          nextDisplayName,
+          nextAvatarUrl,
+          nextTotal,
+          nextDaily,
+          nextWeekly,
+          nextMonthly,
+          dayKey,
+          weekKey,
+          monthKey,
+          nextXp,
+          nextLevel,
+          nextLastXpAt,
+          nextLastMessageAt,
+          now,
+        ],
+        tx
+      );
+
+      // Keep legacy message_counts table synchronized for backward compatibility.
       await run(
         `INSERT INTO message_counts (guild_id, user_id, message_count, last_message_at)
          VALUES (?, ?, 1, ?)
@@ -431,12 +613,45 @@ function createStore(db) {
         [guildId, userId, now],
         tx
       );
+      counted = true;
     });
-    invalidateCache(guildId);
+    if (counted) {
+      invalidateCache(guildId);
+    }
+    return { counted };
   }
 
   async function getUserMessageStats(guildId, userId) {
-    const row = guildId
+    const row = guildId && guildId !== 'DM'
+      ? await queryOne(
+          `SELECT message_count, daily_count, weekly_count, monthly_count, total_xp, level, last_message_at
+           FROM server_message_stats
+           WHERE guild_id = ? AND user_id = ?`,
+          [guildId, userId]
+        )
+      : await queryOne(
+          `SELECT COALESCE(SUM(message_count), 0) AS message_count,
+                  COALESCE(SUM(total_xp), 0) AS total_xp,
+                  MAX(level) AS level,
+                  MAX(last_message_at) AS last_message_at
+           FROM server_message_stats
+           WHERE user_id = ?`,
+          [userId]
+        );
+    if (row && Number(row.message_count || 0) > 0) {
+      const totalXp = Number(row.total_xp || 0);
+      return {
+        message_count: Number(row.message_count || 0),
+        daily_count: Number(row.daily_count || 0),
+        weekly_count: Number(row.weekly_count || 0),
+        monthly_count: Number(row.monthly_count || 0),
+        total_xp: totalXp,
+        level: computeLevelProgress(totalXp).level,
+        last_message_at: row.last_message_at ? Number(row.last_message_at) : null,
+      };
+    }
+
+    const legacy = guildId && guildId !== 'DM'
       ? await queryOne(
           'SELECT message_count, last_message_at FROM message_counts WHERE guild_id = ? AND user_id = ?',
           [guildId, userId]
@@ -445,12 +660,25 @@ function createStore(db) {
           'SELECT COALESCE(SUM(message_count), 0) AS message_count, MAX(last_message_at) AS last_message_at FROM message_counts WHERE user_id = ?',
           [userId]
         );
-    return row
+    return legacy
       ? {
-          message_count: Number(row.message_count || 0),
-          last_message_at: row.last_message_at ? Number(row.last_message_at) : null,
+          message_count: Number(legacy.message_count || 0),
+          daily_count: 0,
+          weekly_count: 0,
+          monthly_count: 0,
+          total_xp: 0,
+          level: 0,
+          last_message_at: legacy.last_message_at ? Number(legacy.last_message_at) : null,
         }
-      : { message_count: 0, last_message_at: null };
+      : {
+          message_count: 0,
+          daily_count: 0,
+          weekly_count: 0,
+          monthly_count: 0,
+          total_xp: 0,
+          level: 0,
+          last_message_at: null,
+        };
   }
 
   async function getActiveGameRows(guildId, userId) {
@@ -519,18 +747,22 @@ function createStore(db) {
       return [];
     }
     const rows = await queryAll(
-      `SELECT mc.user_id, mc.message_count, mc.last_message_at,
-              lu.username, lu.display_name, lu.avatar_url
-       FROM message_counts mc
-       INNER JOIN linked_users lu ON lu.user_id = mc.user_id AND lu.is_active = 1
-       WHERE mc.guild_id = ?
-       ORDER BY mc.message_count DESC, mc.last_message_at DESC
+      `SELECT sms.user_id, sms.message_count, sms.total_xp, sms.level, sms.last_message_at,
+              COALESCE(sms.username, lu.username) AS username,
+              COALESCE(sms.display_name, lu.display_name, sms.username, lu.username, sms.user_id) AS display_name,
+              COALESCE(sms.avatar_url, lu.avatar_url) AS avatar_url
+       FROM server_message_stats sms
+       LEFT JOIN linked_users lu ON lu.user_id = sms.user_id
+       WHERE sms.guild_id = ? AND sms.message_count > 0
+       ORDER BY sms.message_count DESC, sms.last_message_at DESC
        LIMIT ?`,
       [guildId, limit]
     );
     return rows.map((r) => ({
       ...r,
       message_count: Number(r.message_count),
+      total_xp: Number(r.total_xp || 0),
+      level: computeLevelProgress(Number(r.total_xp || 0)).level,
       last_message_at: Number(r.last_message_at),
     }));
   }
@@ -1353,8 +1585,9 @@ function createStore(db) {
   }
 
   /**
-   * Server-wide message analytics combining message_events (time-windowed & channel-aware)
-   * with legacy message_counts for all-time backward compatibility.
+   * Server-wide message analytics for ALL eligible server members (linked or unlinked).
+   * Combines server_message_stats with time-windowed message_events for accurate counts,
+   * XP levels, channel analytics, and daily/weekly/monthly statistics.
    */
   async function getTopMessagesAnalytics(guildId, { period = 'all', now = Date.now() } = {}) {
     if (!guildId || guildId === 'DM') {
@@ -1371,6 +1604,8 @@ function createStore(db) {
           mostActiveHour: null,
           messagesToday: 0,
           messagesThisWeek: 0,
+          messagesThisMonth: 0,
+          trackingStartedAt: null,
         },
       };
     }
@@ -1383,45 +1618,63 @@ function createStore(db) {
 
     const todayStart = getLocalStartOfDay(now);
     const weekStart = now - 7 * 24 * 60 * 60 * 1000;
+    const monthStart = now - 30 * 24 * 60 * 60 * 1000;
     let windowStart = 0;
     if (period === 'today') windowStart = todayStart;
     else if (period === '7d') windowStart = weekStart;
-    else if (period === '30d') windowStart = now - 30 * 24 * 60 * 60 * 1000;
+    else if (period === '30d') windowStart = monthStart;
     else if (period === '90d') windowStart = now - 90 * 24 * 60 * 60 * 1000;
 
-    const [events, legacyCounts, allEventsRecent] = await Promise.all([
+    const [settings, memberStatRows, events, allEventsRecent] = await Promise.all([
+      getGuildMessageSettings(guildId),
       queryAll(
-        `SELECT me.user_id, me.channel_id, me.channel_name, me.created_at,
-                lu.username, lu.display_name, lu.avatar_url
+        `SELECT sms.user_id, sms.message_count, sms.daily_count, sms.weekly_count, sms.monthly_count,
+                sms.total_xp, sms.level, sms.last_message_at,
+                COALESCE(sms.username, lu.username) AS username,
+                COALESCE(sms.display_name, lu.display_name, sms.username, lu.username) AS display_name,
+                COALESCE(sms.avatar_url, lu.avatar_url) AS avatar_url
+         FROM server_message_stats sms
+         LEFT JOIN linked_users lu ON lu.user_id = sms.user_id
+         WHERE sms.guild_id = ? AND sms.message_count > 0`,
+        [guildId]
+      ),
+      queryAll(
+        `SELECT me.user_id, me.channel_id, me.channel_name, me.created_at
          FROM message_events me
-         INNER JOIN linked_users lu ON lu.user_id = me.user_id AND lu.is_active = 1
          WHERE me.guild_id = ? AND me.created_at >= ?`,
         [guildId, windowStart]
       ),
-      period === 'all'
-        ? queryAll(
-            `SELECT mc.user_id, mc.message_count, mc.last_message_at,
-                    lu.username, lu.display_name, lu.avatar_url
-             FROM message_counts mc
-             INNER JOIN linked_users lu ON lu.user_id = mc.user_id AND lu.is_active = 1
-             WHERE mc.guild_id = ?`,
-            [guildId]
-          )
-        : Promise.resolve([]),
       queryAll(
         `SELECT created_at
          FROM message_events
          WHERE guild_id = ? AND created_at >= ?`,
-        [guildId, Math.min(todayStart, weekStart)]
+        [guildId, Math.min(todayStart, weekStart, monthStart)]
       ),
     ]);
 
     let messagesToday = 0;
     let messagesThisWeek = 0;
+    let messagesThisMonth = 0;
     for (const ev of allEventsRecent) {
       const ts = Number(ev.created_at);
       if (ts >= todayStart) messagesToday += 1;
       if (ts >= weekStart) messagesThisWeek += 1;
+      if (ts >= monthStart) messagesThisMonth += 1;
+    }
+
+    const metaByUser = new Map();
+    for (const row of memberStatRows) {
+      const totalXp = Number(row.total_xp || 0);
+      metaByUser.set(row.user_id, {
+        userId: row.user_id,
+        username: row.username || null,
+        displayName: row.display_name || row.username || null,
+        avatarUrl: row.avatar_url || null,
+        totalMessageCount: Number(row.message_count || 0),
+        totalXp,
+        levelProgress: computeLevelProgress(totalXp),
+        lastMessageAt: Number(row.last_message_at || 0),
+      });
     }
 
     const byMember = new Map();
@@ -1429,7 +1682,7 @@ function createStore(db) {
     const dayCounts = Array(7).fill(0);
     const hourCounts = Array(24).fill(0);
     const activeDates = new Set();
-    let earliestTs = now;
+    let earliestTs = settings?.trackingStartedAt || now;
 
     for (const ev of events) {
       const ts = Number(ev.created_at);
@@ -1439,11 +1692,14 @@ function createStore(db) {
       hourCounts[d.getHours()] += 1;
       activeDates.add(`${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`);
 
+      const meta = metaByUser.get(ev.user_id);
       const m = byMember.get(ev.user_id) || {
         userId: ev.user_id,
-        username: ev.username,
-        displayName: ev.display_name,
-        avatarUrl: ev.avatar_url || null,
+        username: meta?.username || null,
+        displayName: meta?.displayName || null,
+        avatarUrl: meta?.avatarUrl || null,
+        totalXp: meta?.totalXp || 0,
+        levelProgress: meta?.levelProgress || computeLevelProgress(0),
         eventCount: 0,
         messageCount: 0,
         lastActiveAt: 0,
@@ -1473,28 +1729,28 @@ function createStore(db) {
       byChannel.set(ev.channel_id, ch);
     }
 
-    // Merge pre-upgrade message_counts for All Time view so existing counts are preserved.
+    // For All Time, merge pre-existing or aggregated server_message_stats rows so every member is shown.
     if (period === 'all') {
-      for (const leg of legacyCounts) {
-        const legCount = Number(leg.message_count || 0);
-        const legLast = Number(leg.last_message_at || 0);
-        const existing = byMember.get(leg.user_id);
+      for (const meta of metaByUser.values()) {
+        const existing = byMember.get(meta.userId);
         if (!existing) {
-          if (legCount > 0) {
-            byMember.set(leg.user_id, {
-              userId: leg.user_id,
-              username: leg.username,
-              displayName: leg.display_name,
-              avatarUrl: leg.avatar_url || null,
+          if (meta.totalMessageCount > 0) {
+            byMember.set(meta.userId, {
+              userId: meta.userId,
+              username: meta.username,
+              displayName: meta.displayName,
+              avatarUrl: meta.avatarUrl,
+              totalXp: meta.totalXp,
+              levelProgress: meta.levelProgress,
               eventCount: 0,
-              messageCount: legCount,
-              lastActiveAt: legLast,
+              messageCount: meta.totalMessageCount,
+              lastActiveAt: meta.lastMessageAt,
               channels: new Map(),
             });
           }
         } else {
-          existing.messageCount = Math.max(existing.messageCount, legCount);
-          existing.lastActiveAt = Math.max(existing.lastActiveAt, legLast);
+          existing.messageCount = Math.max(existing.messageCount, meta.totalMessageCount);
+          existing.lastActiveAt = Math.max(existing.lastActiveAt, meta.lastMessageAt);
         }
       }
     }
@@ -1517,6 +1773,9 @@ function createStore(db) {
           displayName: m.displayName,
           avatarUrl: m.avatarUrl,
           messageCount: m.messageCount,
+          totalXp: m.totalXp,
+          level: m.levelProgress.level,
+          levelProgress: m.levelProgress,
           percentage: totalMessages > 0 ? Number(((m.messageCount / totalMessages) * 100).toFixed(1)) : 0,
           topChannelName,
           lastActiveAt: m.lastActiveAt,
@@ -1587,6 +1846,8 @@ function createStore(db) {
         mostActiveHour: bestHourIdx >= 0 ? bestHourIdx : null,
         messagesToday,
         messagesThisWeek,
+        messagesThisMonth,
+        trackingStartedAt: settings?.trackingStartedAt || null,
       },
     };
 
@@ -1605,21 +1866,27 @@ function createStore(db) {
     const weekStart = now - 7 * 24 * 60 * 60 * 1000;
     const monthStart = now - 30 * 24 * 60 * 60 * 1000;
 
-    const [events, legacy, linked] = await Promise.all([
+    const [events, statsRow, linked, analytics] = await Promise.all([
       queryAll(
         `SELECT channel_id, channel_name, created_at
          FROM message_events
          WHERE guild_id = ? AND user_id = ?`,
         [guildId, userId]
       ),
-      getUserMessageStats(guildId, userId),
+      queryOne(
+        `SELECT message_count, total_xp, level, last_message_at, username, display_name, avatar_url
+         FROM server_message_stats
+         WHERE guild_id = ? AND user_id = ?`,
+        [guildId, userId]
+      ),
       getLinkedUser(userId),
+      getTopMessagesAnalytics(guildId, { period: 'all', now }),
     ]);
 
     let messagesToday = 0;
     let messagesThisWeek = 0;
     let messagesThisMonth = 0;
-    let lastActiveAt = legacy.last_message_at || 0;
+    let lastActiveAt = Number(statsRow?.last_message_at || 0);
     let earliestAt = now;
     const byChannel = new Map();
 
@@ -1642,18 +1909,25 @@ function createStore(db) {
       }
     }
 
-    const totalMessages = Math.max(events.length, legacy.message_count || 0);
+    const totalMessages = Math.max(events.length, Number(statsRow?.message_count || 0));
+    const totalXp = Number(statsRow?.total_xp || 0);
+    const levelProgress = computeLevelProgress(totalXp);
     const activeSpanDays = Math.max(1, Math.ceil((now - earliestAt) / (24 * 60 * 60 * 1000)));
+    const rankIdx = analytics.leaderboard.findIndex((m) => m.userId === userId);
 
     return {
       userId,
-      username: linked?.username || null,
-      displayName: linked?.display_name || null,
-      avatarUrl: linked?.avatar_url || null,
+      rank: rankIdx >= 0 ? rankIdx + 1 : null,
+      username: statsRow?.username || linked?.username || null,
+      displayName: statsRow?.display_name || linked?.display_name || statsRow?.username || null,
+      avatarUrl: statsRow?.avatar_url || linked?.avatar_url || null,
       totalMessages,
       messagesToday,
       messagesThisWeek,
       messagesThisMonth,
+      totalXp,
+      level: levelProgress.level,
+      levelProgress,
       topChannelName,
       avgDailyMessages: Number((totalMessages / activeSpanDays).toFixed(1)),
       lastActiveAt: lastActiveAt || null,
@@ -1712,12 +1986,10 @@ function createStore(db) {
     ]);
 
     const totalGameSeconds = topGames.reduce((sum, g) => sum + g.totalSeconds, 0);
-    const totalMsgRows = guildId
-      ? topMessagers
-      : await queryAll('SELECT COALESCE(SUM(message_count), 0) AS cnt FROM message_counts');
-    const totalMessages = guildId
-      ? totalMsgRows.reduce((sum, u) => sum + u.message_count, 0)
-      : Number(totalMsgRows[0]?.cnt || 0);
+    const totalMsgRow = guildId
+      ? await queryOne('SELECT COALESCE(SUM(message_count), 0) AS cnt FROM server_message_stats WHERE guild_id = ?', [guildId])
+      : await queryOne('SELECT COALESCE(SUM(message_count), 0) AS cnt FROM server_message_stats');
+    const totalMessages = Number(totalMsgRow?.cnt || 0);
 
     const players = await Promise.all(
       users.map(async (u) => {
@@ -1763,6 +2035,8 @@ function createStore(db) {
     upsertKnownGuild,
     deleteKnownGuild,
     listKnownGuilds,
+    initializeGuildMessageTracking,
+    getGuildMessageSettings,
     isUserLinked,
     syncUserGames,
     switchVcSession,

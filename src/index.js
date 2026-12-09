@@ -11,7 +11,7 @@ const { createStore } = require('./db/store');
 const { commandMap } = require('./commands');
 const { handlePresenceUpdate, seedActivePresences } = require('./trackers/presenceTracker');
 const { handleVoiceStateUpdate, seedActiveVoiceStates } = require('./trackers/voiceTracker');
-const { handleMessageCreate } = require('./trackers/messageTracker');
+const { handleMessageCreate, handleGuildMessageInit } = require('./trackers/messageTracker');
 const { startWebServer } = require('./web/server');
 const {
   handleButtonInteraction,
@@ -48,6 +48,7 @@ async function main() {
       iconUrl: guild.iconURL({ size: 128 }) || null,
       memberCount: guild.memberCount || 0,
     });
+    await handleGuildMessageInit(guild, store);
   }
 
   client.once(Events.ClientReady, async (readyClient) => {
@@ -98,7 +99,7 @@ async function main() {
 
   client.on(Events.MessageCreate, async (message) => {
     try {
-      await handleMessageCreate(message, store);
+      await handleMessageCreate(message, store, config);
       await handleDirectMessage(message, store);
     } catch (err) {
       console.error('MessageCreate error:', err);

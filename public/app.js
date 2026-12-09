@@ -479,7 +479,7 @@ function renderLeaderboards(data) {
             (m, i) => `
           <div class="list-row">
             <div class="list-row-main">
-              <div class="list-row-title">${i + 1}. ${escapeHtml(m.display_name || m.username)}</div>
+              <div class="list-row-title">${i + 1}. ${escapeHtml(m.display_name || m.username || m.user_id)}${m.level > 0 ? ` · Lvl ${m.level}` : ''}</div>
               <div class="list-row-sub">Last: ${escapeHtml(formatDateTime(m.last_message_at))}</div>
             </div>
             <span class="list-row-metric">${m.message_count.toLocaleString()} msgs</span>

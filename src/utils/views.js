@@ -1,5 +1,6 @@
 const { ActivityType, EmbedBuilder, MessageFlags } = require('discord.js');
 const { classifyPresenceActivities } = require('../trackers/pcGameDetector');
+const { computeLevelProgress, buildXpProgressBar } = require('./levels');
 const {
   computeActivityHeatmap,
   computeAchievements,
@@ -40,9 +41,9 @@ const COLORS = {
 };
 
 const PERIOD_LABELS = {
-  today: 'Today',
-  '7d': 'Last 7 Days',
-  '30d': 'Last 30 Days',
+  today: 'Daily (Today)',
+  '7d': 'Weekly (7 Days)',
+  '30d': 'Monthly (30 Days)',
   '90d': 'Last 90 Days',
   all: 'All Time',
   '7': 'Last 7 Days',
@@ -665,7 +666,7 @@ async function buildTopMsgPayload(
   if (!guildId || guildId === 'DM') {
     return buildServerOnlyNotice(
       'Top Messages',
-      'Message analytics are only available inside a linked Discord server.',
+      'Top Messages is available inside a Discord server.',
       targetUser
     );
   }
@@ -674,33 +675,62 @@ async function buildTopMsgPayload(
   const analytics = await store.getTopMessagesAnalytics(guildId, { period });
   const s = analytics.summary;
 
-  // Individual Member Analytics Sub-View
+  // Enrich missing Discord member usernames/avatars from live guild cache if available.
+  const resolveMemberMeta = (userId, current = {}) => {
+    const cachedMember = guild?.members?.cache?.get(userId) || null;
+    const cachedUser = cachedMember?.user || guild?.client?.users?.cache?.get(userId) || null;
+    const username = current.username || cachedUser?.username || null;
+    const displayName =
+      current.displayName ||
+      cachedMember?.displayName ||
+      cachedUser?.globalName ||
+      username ||
+      `Member ${String(userId).slice(-4)}`;
+    const avatarUrl =
+      current.avatarUrl ||
+      (typeof cachedUser?.displayAvatarURL === 'function' ? cachedUser.displayAvatarURL({ size: 128 }) : null) ||
+      null;
+    return { username, displayName, avatarUrl };
+  };
+
+  for (const row of analytics.leaderboard) {
+    const resolved = resolveMemberMeta(row.userId, row);
+    row.username = resolved.username;
+    row.displayName = resolved.displayName;
+    row.avatarUrl = resolved.avatarUrl;
+  }
+
+  // Public Member Message Stats Sub-View (accessible to any member without linking)
   if (subView === 'member') {
     const chosenId = inspectUserId || targetUser.id;
     const memberStats = await store.getMemberMessageAnalytics(guildId, chosenId);
-    const fetchedUser =
-      chosenId === targetUser.id
-        ? targetUser
-        : guild?.members?.cache?.get(chosenId)?.user || null;
-    const displayName = memberStats?.displayName || fetchedUser?.username || memberStats?.username || 'Member';
-    const avatarUrl = memberStats?.avatarUrl || fetchedUser?.displayAvatarURL?.() || targetUser.displayAvatarURL();
+    const resolved = resolveMemberMeta(chosenId, {
+      username: memberStats?.username || (chosenId === targetUser.id ? targetUser.username : null),
+      displayName: memberStats?.displayName || (chosenId === targetUser.id ? targetUser.globalName || targetUser.username : null),
+      avatarUrl: memberStats?.avatarUrl || (chosenId === targetUser.id ? targetUser.displayAvatarURL() : null),
+    });
+    const prog = memberStats?.levelProgress || computeLevelProgress(memberStats?.totalXp || 0);
+    const xpBar = buildXpProgressBar(prog.progressPercent, 10);
 
     const embed = new EmbedBuilder()
       .setColor(COLORS.SUCCESS)
-      .setTitle(`Member Message Analytics • ${displayName}`)
-      .setThumbnail(avatarUrl)
-      .setAuthor({ name: guildName || 'Server', iconURL: targetUser.displayAvatarURL() })
+      .setTitle(`Message Stats • ${resolved.displayName}`)
+      .setThumbnail(resolved.avatarUrl || targetUser.displayAvatarURL())
+      .setAuthor({
+        name: `${guildName || 'Server'} • ${memberStats?.rank ? `Rank #${memberStats.rank}` : 'Unranked'}`,
+        iconURL: guild?.iconURL?.({ size: 128 }) || targetUser.displayAvatarURL(),
+      })
       .setDescription(
-        `• **Total Messages:** ${(memberStats?.totalMessages || 0).toLocaleString()}\n` +
-          `• **Messages Today:** ${(memberStats?.messagesToday || 0).toLocaleString()}\n` +
-          `• **Messages This Week:** ${(memberStats?.messagesThisWeek || 0).toLocaleString()}\n` +
-          `• **Messages This Month:** ${(memberStats?.messagesThisMonth || 0).toLocaleString()}\n` +
+        `• **Server Rank:** ${memberStats?.rank ? `#${memberStats.rank}` : 'Unranked'}\n` +
+          `• **Message Level:** **Lvl ${prog.level}** · \`${xpBar}\` **${prog.currentLevelXp}/${prog.neededXp} XP** (${prog.totalXp.toLocaleString()} total XP)\n` +
+          `• **Total Messages:** ${(memberStats?.totalMessages || 0).toLocaleString()}\n` +
+          `• **Messages Today:** ${(memberStats?.messagesToday || 0).toLocaleString()} · **This Week:** ${(memberStats?.messagesThisWeek || 0).toLocaleString()} · **This Month:** ${(memberStats?.messagesThisMonth || 0).toLocaleString()}\n` +
           `• **Most Active Channel:** ${memberStats?.topChannelName ? `#${memberStats.topChannelName}` : 'N/A'}\n` +
           `• **Average Daily Messages:** ${memberStats?.avgDailyMessages ?? 0}\n` +
           `• **Last Active:** ${memberStats?.lastActiveAt ? `${formatDateTime(memberStats.lastActiveAt)} (${formatRelativeTimestamp(memberStats.lastActiveAt)})` : 'Never'}`
       )
       .setTimestamp(new Date())
-      .setFooter({ text: `Aggregated message counts only • ${guildName || 'Server'}` });
+      .setFooter({ text: `Server message statistics • ${guildName || 'Server'}` });
 
     const components = [
       ...buildActionMenuRows(targetUser.id),
@@ -735,11 +765,12 @@ async function buildTopMsgPayload(
     const embed = applyStandardCardLayout(
       new EmbedBuilder()
         .setColor(COLORS.SUCCESS)
-        .setTitle(`Channel Analytics (${periodLabel}) • ${guildName || 'Server'}`)
+        .setTitle(`Top Channels • ${guildName || 'Server'}`)
         .setDescription(
-          chLines.length > 0
-            ? chLines.join('\n\n')
-            : 'No channel message events recorded in this period yet.'
+          `**Period:** ${periodLabel}\n\n` +
+            (chLines.length > 0
+              ? chLines.join('\n\n')
+              : 'No channel message events recorded in this period yet.')
         ),
       targetUser,
       `Page ${paged.page}/${paged.totalPages} · ${paged.totalItems} channel(s)`
@@ -749,12 +780,11 @@ async function buildTopMsgPayload(
       `sel:topmsg:${targetUser.id}`,
       `View: Channels • ${periodLabel}`,
       [
-        { label: `Members Leaderboard (${periodLabel})`, value: `members:${period}` },
+        { label: `Top Messages Leaderboard (${periodLabel})`, value: `members:${period}` },
         { label: `Channel Analytics (${periodLabel})`, value: `channels:${period}`, default: true },
-        { label: 'Filter: Today', value: 'channels:today', default: period === 'today' },
-        { label: 'Filter: Last 7 Days', value: 'channels:7d', default: period === '7d' },
-        { label: 'Filter: Last 30 Days', value: 'channels:30d', default: period === '30d' },
-        { label: 'Filter: Last 90 Days', value: 'channels:90d', default: period === '90d' },
+        { label: 'Filter: Daily (Today)', value: 'channels:today', default: period === 'today' },
+        { label: 'Filter: Weekly (7 Days)', value: 'channels:7d', default: period === '7d' },
+        { label: 'Filter: Monthly (30 Days)', value: 'channels:30d', default: period === '30d' },
         { label: 'Filter: All Time', value: 'channels:all', default: period === 'all' },
       ]
     );
@@ -779,59 +809,65 @@ async function buildTopMsgPayload(
     return { embeds: [embed], components };
   }
 
-  // Default: Server Member Message Leaderboard View
+  // Default: Server-Wide Top Messages Leaderboard (no account linking required)
   const paged = paginateItems(analytics.leaderboard, page, 10);
   const memberLines = paged.pageItems.map((u, idx) => {
     const rank = paged.startIndex + idx + 1;
-    const chTxt = u.topChannelName ? ` · #${u.topChannelName}` : '';
-    const lastTxt = u.lastActiveAt ? ` · ${formatRelativeTimestamp(u.lastActiveAt)}` : '';
-    return `**${rank}. ${u.displayName || u.username}** · **${u.messageCount.toLocaleString()}** msgs (${u.percentage}%)${chTxt}${lastTxt}`;
+    const displayLabel =
+      u.displayName && u.username && u.displayName !== u.username
+        ? `${u.displayName} (@${u.username})`
+        : u.displayName || u.username || `Member ${u.userId}`;
+    const prog = u.levelProgress || computeLevelProgress(u.totalXp || 0);
+    const msgWord = u.messageCount === 1 ? 'message' : 'messages';
+    const levelPart = ` · **Lvl ${prog.level}** (${prog.currentLevelXp}/${prog.neededXp} XP)`;
+    return `**${rank}. ${displayLabel}** — **${u.messageCount.toLocaleString()}** ${msgWord}${levelPart}`;
   });
 
   const embed = new EmbedBuilder()
     .setColor(COLORS.SUCCESS)
-    .setTitle(`Top Messages • ${guildName || 'Server'} (${periodLabel})`)
+    .setTitle(`Top Messages • ${guildName || 'Server'}`)
     .setDescription(
-      memberLines.length > 0
-        ? memberLines.join('\n')
-        : 'No messages tracked in this server for this period yet.'
+      `**Period:** ${periodLabel}\n\n` +
+        (memberLines.length > 0
+          ? memberLines.join('\n')
+          : 'No messages tracked in this server for this period yet. Send a message to start tracking!')
     )
     .setTimestamp(new Date())
-    .setFooter({ text: `Page ${paged.page}/${paged.totalPages} · Aggregated counts only (no message content)` });
+    .setFooter({ text: `Page ${paged.page}/${paged.totalPages} · Automatic server tracking (no /link required)` });
 
-  if (s.mostActiveMember?.avatarUrl) {
-    embed.setThumbnail(s.mostActiveMember.avatarUrl);
+  const topAvatar = s.mostActiveMember?.avatarUrl || guild?.iconURL?.({ size: 128 }) || targetUser.displayAvatarURL();
+  if (topAvatar) {
+    embed.setThumbnail(topAvatar);
   }
   embed.setAuthor({
-    name: targetUser.username,
-    iconURL: targetUser.displayAvatarURL(),
+    name: `${guildName || 'Server'} • ${periodLabel}`,
+    iconURL: guild?.iconURL?.({ size: 128 }) || targetUser.displayAvatarURL(),
   });
 
   embed.addFields({
-    name: 'Server Message Statistics',
+    name: 'Server Statistics',
     value:
-      `• **Total Messages:** ${s.totalMessages.toLocaleString()} · **Tracked Members:** ${s.totalMembers}\n` +
-      `• **Avg / Day:** ${s.avgPerDay} · **Today:** ${s.messagesToday.toLocaleString()} · **This Week:** ${s.messagesThisWeek.toLocaleString()}\n` +
-      `• **Most Active Member:** ${s.mostActiveMember ? `${s.mostActiveMember.displayName || s.mostActiveMember.username}` : 'None'}\n` +
-      `• **Most Active Channel:** ${s.mostActiveChannel ? `#${s.mostActiveChannel.channelName}` : 'None'}\n` +
-      `• **Most Active Day:** ${s.mostActiveDay || 'N/A'} · **Peak Hour:** ${s.mostActiveHour !== null ? formatHourRange(s.mostActiveHour) : 'N/A'}`,
+      `• **Total Tracked Messages:** ${s.totalMessages.toLocaleString()} · **Tracked Members:** ${s.totalMembers.toLocaleString()}\n` +
+      `• **Today:** ${s.messagesToday.toLocaleString()} · **This Week:** ${s.messagesThisWeek.toLocaleString()} · **This Month:** ${(s.messagesThisMonth || 0).toLocaleString()}\n` +
+      `• **Avg Daily Messages:** ${s.avgPerDay}/day\n` +
+      `• **Most Active Member:** ${s.mostActiveMember ? `${s.mostActiveMember.displayName || s.mostActiveMember.username} (${s.mostActiveMember.messageCount.toLocaleString()} msgs)` : 'None'}\n` +
+      `• **Most Active Channel:** ${s.mostActiveChannel ? `#${s.mostActiveChannel.channelName} (${s.mostActiveChannel.totalMessages.toLocaleString()} msgs)` : 'None'}`,
   });
 
   const filterOptions = [
-    { label: `Channel Analytics (${periodLabel})`, value: `channels:${period}` },
-    { label: `Inspect My Message Stats`, value: `member:${period}:${targetUser.id}` },
-    { label: 'Time: Today', value: 'members:today', default: period === 'today' },
-    { label: 'Time: Last 7 Days', value: 'members:7d', default: period === '7d' },
-    { label: 'Time: Last 30 Days', value: 'members:30d', default: period === '30d' },
-    { label: 'Time: Last 90 Days', value: 'members:90d', default: period === '90d' },
-    { label: 'Time: All Time', value: 'members:all', default: period === 'all' },
+    { label: 'Filter: All Time', value: 'members:all', default: period === 'all' },
+    { label: 'Filter: Daily (Today)', value: 'members:today', default: period === 'today' },
+    { label: 'Filter: Weekly (7 Days)', value: 'members:7d', default: period === '7d' },
+    { label: 'Filter: Monthly (30 Days)', value: 'members:30d', default: period === '30d' },
+    { label: `View: Channel Analytics (${periodLabel})`, value: `channels:${period}` },
+    { label: 'Inspect My Server Message Stats', value: `member:${period}:${targetUser.id}` },
   ];
 
-  // Add top 5 members for quick 1-click member drilldown
-  for (const m of analytics.leaderboard.slice(0, 5)) {
+  // Add top members for 1-click public member stats inspection
+  for (const m of analytics.leaderboard.slice(0, 10)) {
     if (m.userId === targetUser.id) continue;
     filterOptions.push({
-      label: `Inspect: ${String(m.displayName || m.username).slice(0, 40)}`,
+      label: `Inspect: ${String(m.displayName || m.username || m.userId).slice(0, 40)}`,
       value: `member:${period}:${m.userId}`,
     });
   }
