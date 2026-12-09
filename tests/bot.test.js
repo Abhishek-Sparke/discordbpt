@@ -571,7 +571,7 @@ test('Phase 5 Scenarios 1-15: Server commands, 7 buttons, pagination, DM restric
     client,
   });
   await handleSelectMenuInteraction(msgChSel, store);
-  assert.match(msgChSel.getUpdate().embeds[0].toJSON().title, /XP Rank • alice/i);
+  assert.match(msgChSel.getUpdate().embeds[0].toJSON().title, /Alice — Level \d+/);
 
   // Clicking Status from a PUBLIC XP Leaderboard card opens an EPHEMERAL view only for the clicker
   const statusFromPublicBtn = makeComponentInteraction({
@@ -1075,9 +1075,11 @@ test('XP Leveling System & Leaderboard: formula, random XP, cooldowns, level-up 
     });
     await commandMap.get('level').execute(levelSelfCmd, store);
     const levelEmbed = levelSelfCmd.getReply().embeds[0].toJSON();
-    assert.match(levelEmbed.title, /XP Rank • Alice Champ/);
+    assert.equal(levelEmbed.title, 'Alice Champ — Level 1');
+    assert.equal(levelEmbed.author.name, 'Level & EXP • Valor Realm');
+    assert.notEqual(levelEmbed.title, embedJson.title);
     assert.match(levelEmbed.description, /Server Rank:\*\* #1 of 12/);
-    assert.match(levelEmbed.description, /Level:\*\* \*\*1\*\*/);
+    assert.match(levelEmbed.description, /Current Level:\*\* \*\*Level 1\*\*/);
     assert.match(levelEmbed.description, /\*\*40\*\* \/ \*\*55\*\*/);
 
     // DM restriction exact text

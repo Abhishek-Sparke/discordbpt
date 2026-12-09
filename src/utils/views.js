@@ -1,4 +1,11 @@
-const { ActivityType, EmbedBuilder, MessageFlags } = require('discord.js');
+const {
+  ActionRowBuilder,
+  ActivityType,
+  ButtonBuilder,
+  ButtonStyle,
+  EmbedBuilder,
+  MessageFlags,
+} = require('discord.js');
 const { classifyPresenceActivities } = require('../trackers/pcGameDetector');
 const { computeLevelProgress, buildXpProgressBar } = require('./levels');
 const {
@@ -698,7 +705,7 @@ async function buildXpLeaderboardPayload(
     entry.avatarUrl = resolved.avatarUrl;
   }
 
-  // Public Member Rank / Level & EXP Sub-View (no linking required)
+  // Public Member Rank / Level Card Sub-View (used by /level and Inspect Member)
   if (subView === 'member') {
     const chosenId = inspectUserId || targetUser.id;
     const stats = await store.getMemberXpStats(guildId, chosenId, { platform: 'discord' });
@@ -711,39 +718,40 @@ async function buildXpLeaderboardPayload(
     });
     const prog = computeLevelProgress(stats?.totalXp || 0);
     const xpBar = buildXpProgressBar(prog.progressPercent, 12);
+    const xpRemaining = Math.max(0, prog.nextLevelTotalXp - prog.totalXp);
 
     const embed = new EmbedBuilder()
       .setColor(COLORS.SUCCESS)
-      .setTitle(`XP Rank • ${resolved.displayName}`)
+      .setTitle(`${resolved.displayName} — Level ${prog.level}`)
       .setThumbnail(resolved.avatarUrl || targetUser.displayAvatarURL())
       .setAuthor({
-        name: `XP Leaderboard • ${guildName || 'Server'}`,
+        name: `Level & EXP • ${guildName || 'Server'}`,
         iconURL: guild?.iconURL?.({ size: 128 }) || targetUser.displayAvatarURL(),
       })
       .setDescription(
         `<@${chosenId}>\n` +
           `• **Server Rank:** ${stats?.rank ? `#${stats.rank} of ${stats.totalMembers}` : 'Unranked'}\n` +
-          `• **Level:** **${prog.level}**\n` +
-          `• **EXP:** **${prog.totalXp.toLocaleString()}** / **${prog.nextLevelTotalXp.toLocaleString()}**\n` +
-          `• **Progress to Level ${prog.level + 1}:** \`${xpBar}\` **${prog.progressPercent}%** (${prog.currentLevelXp.toLocaleString()} / ${prog.neededXp.toLocaleString()} EXP)`
+          `• **Current Level:** **Level ${prog.level}**\n` +
+          `• **Total EXP:** **${prog.totalXp.toLocaleString()}** / **${prog.nextLevelTotalXp.toLocaleString()}** (${xpRemaining.toLocaleString()} EXP to Level ${prog.level + 1})\n` +
+          `• **Level Progress:** \`${xpBar}\` **${prog.progressPercent}%** (${prog.currentLevelXp.toLocaleString()} / ${prog.neededXp.toLocaleString()} EXP)`
       )
       .setTimestamp(new Date())
-      .setFooter({ text: `${guildName || 'Server'} • Automatic XP Leveling` });
+      .setFooter({ text: `${guildName || 'Server'} • Use /xp to view the server leaderboard` });
+
+    const levelActionsRow = new ActionRowBuilder().addComponents(
+      new ButtonBuilder()
+        .setCustomId(`pg:xp:${targetUser.id}:1:member:${chosenId}:refresh`)
+        .setLabel('Refresh')
+        .setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder()
+        .setCustomId(`cmd:xp:${targetUser.id}`)
+        .setLabel('View XP Leaderboard')
+        .setStyle(ButtonStyle.Primary)
+    );
 
     const components = [
       ...buildActionMenuRows(targetUser.id),
-      buildPaginationRow({
-        view: 'xp',
-        targetUserId: targetUser.id,
-        page: 1,
-        totalPages: 1,
-        paramA: 'member',
-        paramB: chosenId,
-        includeBack: true,
-        backView: 'xp',
-        backParamA: 'leaderboard',
-        backParamB: '0',
-      }),
+      levelActionsRow,
     ];
 
     return {
