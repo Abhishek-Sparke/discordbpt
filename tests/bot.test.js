@@ -692,9 +692,11 @@ test('Formatters and slash command definitions are valid', () => {
     'recvc',
     'mvc',
     'xp',
+    'level',
     'xpsettings',
     'profile',
   ]);
+  assert.equal(commandMap.has('topmsg'), false);
 });
 
 test('Web dashboard server serves HTML, logo, overview API, and player stats API', async () => {
@@ -1061,11 +1063,32 @@ test('XP Leveling System & Leaderboard: formula, random XP, cooldowns, level-up 
     const lastPayload = lastBtn.getReply() || lastBtn.getUpdate();
     assert.match(lastPayload.embeds[0].toJSON().footer.text, /Page 2 \/ 2/);
 
+    // /level command works for unlinked members and shows current level, rank & EXP progress
+    const levelSelfCmd = makeCommandInteraction({
+      commandName: 'level',
+      user: unlinkedAlice,
+      guild: guildOne,
+      client: fakeClient,
+    });
+    await commandMap.get('level').execute(levelSelfCmd, store);
+    const levelEmbed = levelSelfCmd.getReply().embeds[0].toJSON();
+    assert.match(levelEmbed.title, /XP Rank • Alice Champ/);
+    assert.match(levelEmbed.description, /Server Rank:\*\* #1 of 12/);
+    assert.match(levelEmbed.description, /Level:\*\* \*\*1\*\*/);
+    assert.match(levelEmbed.description, /\*\*40\*\* \/ \*\*55\*\*/);
+
     // DM restriction exact text
     const dmXpCmd = makeCommandInteraction({ commandName: 'xp', user: unlinkedAlice, guild: null, client: fakeClient });
     await commandMap.get('xp').execute(dmXpCmd, store);
     assert.match(
       dmXpCmd.getReply().embeds[0].toJSON().description,
+      /^XP Leaderboard is only available inside a Discord server\.$/
+    );
+
+    const dmLevelCmd = makeCommandInteraction({ commandName: 'level', user: unlinkedAlice, guild: null, client: fakeClient });
+    await commandMap.get('level').execute(dmLevelCmd, store);
+    assert.match(
+      dmLevelCmd.getReply().embeds[0].toJSON().description,
       /^XP Leaderboard is only available inside a Discord server\.$/
     );
 

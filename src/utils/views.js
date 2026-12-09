@@ -115,7 +115,8 @@ function buildLinkSuccessPayload(user, linkedRecord) {
           '• `/hours` · Personal highest hours & server Top Gamers\n' +
           '• `/recvc` · Recent voice sessions with join/leave times\n' +
           '• `/mvc` · Server voice leaderboard & peak VC timings\n' +
-          '• `/xp` · Server XP leaderboard, levels & EXP progress\n' +
+          '• `/xp` · Server XP leaderboard & EXP rankings\n' +
+          '• `/level` · Check your current level, rank & EXP progress\n' +
           '• `/xpsettings` · Configure level-up channel, XP range & cooldown\n' +
           '• `/unlink` · Stop tracking & unlink your account'
       ),

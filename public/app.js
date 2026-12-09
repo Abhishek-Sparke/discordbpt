@@ -48,6 +48,12 @@ const COMMANDS_CATALOG = [
     usage: '/xp [user]',
   },
   {
+    name: '/level',
+    scope: 'Server Only',
+    desc: 'Check your current server level, rank, total EXP, and progress bar toward the next level.',
+    usage: '/level [user]',
+  },
+  {
     name: '/xpsettings',
     scope: 'Server Admin',
     desc: 'Configure level-up announcement channel, XP reward range, cooldown, and toggle announcements.',

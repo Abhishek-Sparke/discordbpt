@@ -7,6 +7,7 @@ const hours = require('./hours');
 const recvc = require('./recvc');
 const mvc = require('./mvc');
 const xp = require('./xp');
+const level = require('./level');
 const xpsettings = require('./xpsettings');
 const profile = require('./profile');
 
@@ -20,6 +21,7 @@ const commandList = [
   recvc,
   mvc,
   xp,
+  level,
   xpsettings,
   profile,
 ];
