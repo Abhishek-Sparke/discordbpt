@@ -109,8 +109,8 @@ function buildActionMenuRows(targetUserId) {
       .setLabel('Most VC')
       .setStyle(ButtonStyle.Secondary),
     new ButtonBuilder()
-      .setCustomId(`cmd:topmsg:${targetUserId}`)
-      .setLabel('Top Messages')
+      .setCustomId(`cmd:xp:${targetUserId}`)
+      .setLabel('XP Leaderboard')
       .setStyle(ButtonStyle.Secondary)
   );
 
@@ -128,11 +128,22 @@ function buildPaginationRow({
   paramA = '0',
   paramB = '0',
   includeBack = false,
+  includeFirstLast = false,
   backView = view,
-  backParamA = 'members',
+  backParamA = 'leaderboard',
   backParamB = paramB,
 }) {
-  const buttons = [
+  const buttons = [];
+  if (includeFirstLast) {
+    buttons.push(
+      new ButtonBuilder()
+        .setCustomId(`pg:${view}:${targetUserId}:1:${paramA}:${paramB}:first`)
+        .setLabel('⏮ First')
+        .setStyle(ButtonStyle.Secondary)
+        .setDisabled(page <= 1)
+    );
+  }
+  buttons.push(
     new ButtonBuilder()
       .setCustomId(`pg:${view}:${targetUserId}:${Math.max(1, page - 1)}:${paramA}:${paramB}:prev`)
       .setLabel('◀ Previous')
@@ -142,12 +153,23 @@ function buildPaginationRow({
       .setCustomId(`pg:${view}:${targetUserId}:${Math.min(totalPages, page + 1)}:${paramA}:${paramB}:next`)
       .setLabel('Next ▶')
       .setStyle(ButtonStyle.Secondary)
-      .setDisabled(page >= totalPages),
+      .setDisabled(page >= totalPages)
+  );
+  if (includeFirstLast) {
+    buttons.push(
+      new ButtonBuilder()
+        .setCustomId(`pg:${view}:${targetUserId}:${Math.max(1, totalPages)}:${paramA}:${paramB}:last`)
+        .setLabel('Last ⏭')
+        .setStyle(ButtonStyle.Secondary)
+        .setDisabled(page >= totalPages)
+    );
+  }
+  buttons.push(
     new ButtonBuilder()
       .setCustomId(`pg:${view}:${targetUserId}:${page}:${paramA}:${paramB}:refresh`)
       .setLabel('Refresh')
-      .setStyle(ButtonStyle.Secondary),
-  ];
+      .setStyle(ButtonStyle.Secondary)
+  );
 
   if (includeBack) {
     buttons.push(

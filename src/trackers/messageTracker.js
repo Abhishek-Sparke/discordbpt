@@ -1,17 +1,63 @@
+const { EmbedBuilder } = require('discord.js');
+
 /**
- * Automatically tracks eligible human-authored server messages without requiring /link.
+ * Builds an attractive level-up announcement payload for the configured channel.
+ */
+function buildLevelUpAnnouncement({
+  userId,
+  displayName,
+  avatarUrl = null,
+  newLevel,
+  totalXp,
+  nextLevelTotalXp,
+}) {
+  const embed = new EmbedBuilder()
+    .setColor(0x57f287)
+    .setTitle('🎉 Level Up!')
+    .setDescription(
+      `Congratulations <@${userId}>!\n\n` +
+        `You've reached **Level ${newLevel}**!\n` +
+        `Keep participating and earn more XP.\n\n` +
+        `• **Current EXP:** ${Number(totalXp || 0).toLocaleString()} / ${Number(nextLevelTotalXp || 0).toLocaleString()}`
+    )
+    .setTimestamp(new Date())
+    .setFooter({ text: `${displayName || 'Member'} • Server XP Leveling` });
+
+  if (avatarUrl) {
+    embed.setThumbnail(avatarUrl);
+  }
+
+  return {
+    content: `🎉 Congratulations <@${userId}>! You've reached **Level ${newLevel}**!`,
+    embeds: [embed],
+    allowedMentions: { users: [userId] },
+  };
+}
+
+/**
+ * Automatically tracks eligible human-authored server messages and awards XP without requiring /link.
  * Excludes DMs, bots, Monitor's own messages, system messages, and unconfigured webhooks.
  */
 async function handleMessageCreate(message, store, config = {}) {
-  if (!message || !message.guild || !message.author) return;
-  if (message.author.bot || message.system) return;
-  if (message.client?.user?.id && message.author.id === message.client.user.id) return;
+  if (!message || !message.guild || !message.author) return null;
+  if (message.author.bot || message.system) return null;
+  if (message.client?.user?.id && message.author.id === message.client.user.id) return null;
 
-  const settings = await store.getGuildMessageSettings(message.guild.id);
-  if (settings && !settings.trackingEnabled) return;
+  let settings = await store.getGuildMessageSettings(message.guild.id);
+  if (!settings) {
+    settings = await store.initializeGuildMessageTracking(message.guild.id, {
+      platform: 'discord',
+      xpEnabled: config.messageXpEnabled ?? true,
+      xpCooldownSeconds: config.messageXpCooldownSeconds ?? 60,
+      xpMin: config.messageXpMin ?? 15,
+      xpMax: config.messageXpMax ?? 25,
+      webhooksEnabled: config.countWebhookMessages ?? false,
+    });
+  }
+  if (settings && !settings.trackingEnabled) return null;
 
   const allowWebhooks = Boolean(config.countWebhookMessages || settings?.webhooksEnabled);
-  if (message.webhookId && !allowWebhooks) return;
+  if (message.webhookId && !allowWebhooks) return null;
 
   const username = message.author.username || 'Unknown';
   const displayName =
@@ -24,7 +70,7 @@ async function handleMessageCreate(message, store, config = {}) {
       ? message.author.displayAvatarURL({ size: 128 })
       : message.author.avatarURL || null;
 
-  await store.incrementMessageCount({
+  const result = await store.awardMessageXp({
     guildId: message.guild.id,
     userId: message.author.id,
     username,
@@ -34,24 +80,57 @@ async function handleMessageCreate(message, store, config = {}) {
     channelName: message.channel?.name || 'channel',
     messageId: message.id || null,
     now: message.createdTimestamp || Date.now(),
-    xpEnabled: config.messageXpEnabled ?? settings?.xpEnabled ?? true,
-    xpCooldownMs:
-      ((config.messageXpCooldownSeconds ?? settings?.xpCooldownSeconds ?? 60) * 1000),
-    xpAmount: config.messageXpAmount ?? 15,
+    xpAmount: config.xpAmount ?? null,
+    platform: 'discord',
   });
+
+  if (
+    result?.leveledUp &&
+    result.settings?.announcementsEnabled &&
+    result.settings?.levelUpChannelId &&
+    message.guild?.channels
+  ) {
+    const channelId = result.settings.levelUpChannelId;
+    const channel =
+      message.guild.channels.cache?.get?.(channelId) ||
+      (await message.guild.channels.fetch?.(channelId).catch(() => null));
+
+    if (channel && typeof channel.send === 'function') {
+      await channel
+        .send(
+          buildLevelUpAnnouncement({
+            userId: message.author.id,
+            displayName,
+            avatarUrl,
+            newLevel: result.newLevel,
+            totalXp: result.totalXp,
+            nextLevelTotalXp: result.nextLevelTotalXp,
+          })
+        )
+        .catch(() => {});
+    }
+  }
+
+  return result;
 }
 
 /**
- * Automatically initializes server message tracking when Monitor joins a Discord server.
+ * Automatically initializes server message & XP tracking when Monitor joins a Discord server.
  */
-async function handleGuildMessageInit(guild, store) {
+async function handleGuildMessageInit(guild, store, config = {}) {
   if (!guild?.id) return null;
   return store.initializeGuildMessageTracking(guild.id, {
     platform: 'discord',
+    xpEnabled: config.messageXpEnabled ?? true,
+    xpCooldownSeconds: config.messageXpCooldownSeconds ?? 60,
+    xpMin: config.messageXpMin ?? 15,
+    xpMax: config.messageXpMax ?? 25,
+    webhooksEnabled: config.countWebhookMessages ?? false,
   });
 }
 
 module.exports = {
   handleMessageCreate,
   handleGuildMessageInit,
+  buildLevelUpAnnouncement,
 };

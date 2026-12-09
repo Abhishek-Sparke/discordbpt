@@ -68,9 +68,31 @@ const SCHEMA_STATEMENTS = [
     webhooks_enabled INTEGER NOT NULL DEFAULT 0,
     xp_enabled INTEGER NOT NULL DEFAULT 1,
     xp_cooldown_seconds INTEGER NOT NULL DEFAULT 60,
+    xp_min INTEGER NOT NULL DEFAULT 15,
+    xp_max INTEGER NOT NULL DEFAULT 25,
+    level_up_channel_id TEXT,
+    announcements_enabled INTEGER NOT NULL DEFAULT 1,
     tracking_started_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
   )`,
+  `CREATE TABLE IF NOT EXISTS server_xp (
+    guild_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    platform TEXT NOT NULL DEFAULT 'discord',
+    username TEXT,
+    display_name TEXT,
+    avatar_url TEXT,
+    total_xp INTEGER NOT NULL DEFAULT 0,
+    current_level INTEGER NOT NULL DEFAULT 0,
+    last_xp_awarded_at INTEGER,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (guild_id, user_id)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_server_xp_leaderboard
+    ON server_xp (guild_id, total_xp DESC, updated_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_server_xp_platform_guild
+    ON server_xp (platform, guild_id, total_xp DESC, updated_at DESC)`,
   `CREATE TABLE IF NOT EXISTS server_message_stats (
     guild_id TEXT NOT NULL,
     user_id TEXT NOT NULL,
@@ -182,12 +204,21 @@ async function openDatabase(targetOrConfig) {
     await db.execute(sql);
   }
 
-  // Idempotent migration for existing databases created before avatar_url was added.
-  try {
-    await db.execute('ALTER TABLE linked_users ADD COLUMN avatar_url TEXT');
-  } catch (err) {
-    if (!String(err.message || '').toLowerCase().includes('duplicate column')) {
-      throw err;
+  // Idempotent column migrations for existing databases.
+  const columnMigrations = [
+    'ALTER TABLE linked_users ADD COLUMN avatar_url TEXT',
+    'ALTER TABLE guild_message_settings ADD COLUMN xp_min INTEGER NOT NULL DEFAULT 15',
+    'ALTER TABLE guild_message_settings ADD COLUMN xp_max INTEGER NOT NULL DEFAULT 25',
+    'ALTER TABLE guild_message_settings ADD COLUMN level_up_channel_id TEXT',
+    'ALTER TABLE guild_message_settings ADD COLUMN announcements_enabled INTEGER NOT NULL DEFAULT 1',
+  ];
+  for (const alterSql of columnMigrations) {
+    try {
+      await db.execute(alterSql);
+    } catch (err) {
+      if (!String(err.message || '').toLowerCase().includes('duplicate column')) {
+        throw err;
+      }
     }
   }
 
@@ -213,6 +244,29 @@ async function openDatabase(targetOrConfig) {
     FROM message_counts mc
     LEFT JOIN linked_users lu ON lu.user_id = mc.user_id
     WHERE mc.guild_id IS NOT NULL AND mc.guild_id != 'DM'`
+  );
+
+  // Safe migration: backfill existing earned XP from server_message_stats into server_xp
+  // without fabricating XP from message counts or losing existing records.
+  await db.execute(
+    `INSERT OR IGNORE INTO server_xp (
+      guild_id, user_id, platform, username, display_name, avatar_url,
+      total_xp, current_level, last_xp_awarded_at, created_at, updated_at
+    )
+    SELECT
+      sms.guild_id,
+      sms.user_id,
+      'discord',
+      sms.username,
+      sms.display_name,
+      sms.avatar_url,
+      sms.total_xp,
+      sms.level,
+      sms.last_xp_at,
+      sms.updated_at,
+      sms.updated_at
+    FROM server_message_stats sms
+    WHERE sms.guild_id IS NOT NULL AND sms.guild_id != 'DM' AND sms.total_xp > 0`
   );
 
   return db;

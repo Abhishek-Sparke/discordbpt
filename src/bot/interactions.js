@@ -10,10 +10,10 @@ const {
   buildHoursPayload,
   buildRecentVcPayload,
   buildMostVcPayload,
-  buildTopMsgPayload,
+  buildXpLeaderboardPayload,
 } = require('../utils/views');
 
-const PUBLIC_SERVER_VIEWS = new Set(['hours', 'mvc', 'topmsg']);
+const PUBLIC_SERVER_VIEWS = new Set(['hours', 'mvc', 'xp', 'topmsg']);
 
 async function renderViewPayload({
   viewName,
@@ -61,10 +61,10 @@ async function renderViewPayload({
         page: options.page || 1,
         guildName,
       });
+    case 'xp':
     case 'topmsg':
-      return buildTopMsgPayload(store, guildId, targetUser, {
-        period: options.period || 'all',
-        subView: options.subView || 'members',
+      return buildXpLeaderboardPayload(store, guildId, targetUser, {
+        subView: options.subView || 'leaderboard',
         page: options.page || 1,
         inspectUserId: options.inspectUserId || null,
         guildName,
@@ -123,8 +123,8 @@ async function respondToComponent(interaction, viewName, targetUserId, payload) 
     return;
   }
 
-  // Only Top Messages appears publicly to everyone in the server.
-  if (viewName === 'topmsg') {
+  // Only XP Leaderboard appears publicly to everyone in the server.
+  if (viewName === 'xp' || viewName === 'topmsg') {
     if (!isSourceEphemeral && isOwner) {
       await interaction.update(payload);
     } else {
@@ -177,7 +177,9 @@ async function handleButtonInteraction(interaction, store) {
     const originalOwnerId = interaction.message?.interactionMetadata?.user?.id || null;
     const isOwner = interaction.user.id === targetUserId || interaction.user.id === originalOwnerId;
     const renderTarget =
-      viewName === 'topmsg' && !isOwner && interaction.guildId ? interaction.user : resolvedTarget;
+      (viewName === 'xp' || viewName === 'topmsg') && !isOwner && interaction.guildId
+        ? interaction.user
+        : resolvedTarget;
 
     const page = Math.max(1, Number.parseInt(pageStr, 10) || 1);
     const options = { page };
@@ -188,9 +190,9 @@ async function handleButtonInteraction(interaction, store) {
     } else if (viewName === 'hours' || viewName === 'mvc') {
       options.days = Number.parseInt(paramA, 10);
       if (Number.isNaN(options.days)) options.days = 0;
-    } else if (viewName === 'topmsg') {
-      options.subView = paramA || 'members';
-      options.period = paramB || 'all';
+    } else if (viewName === 'xp' || viewName === 'topmsg') {
+      options.subView = paramA === 'member' ? 'member' : 'leaderboard';
+      options.inspectUserId = paramB && paramB !== '0' ? paramB : null;
     }
 
     const payload = await renderViewPayload({
@@ -210,13 +212,20 @@ async function handleSelectMenuInteraction(interaction, store) {
 
   const [, viewName, targetUserId] = interaction.customId.split(':');
   const selectedValue = interaction.values?.[0] || '';
-  const targetUser = await resolveInteractiveTargetAndAuth(
+  const resolvedTarget = await resolveInteractiveTargetAndAuth(
     interaction,
     store,
     viewName,
     targetUserId
   );
-  if (!targetUser) return;
+  if (!resolvedTarget) return;
+
+  const originalOwnerId = interaction.message?.interactionMetadata?.user?.id || null;
+  const isOwner = interaction.user.id === targetUserId || interaction.user.id === originalOwnerId;
+  const targetUser =
+    (viewName === 'xp' || viewName === 'topmsg') && !isOwner && interaction.guildId
+      ? interaction.user
+      : resolvedTarget;
 
   const options = { page: 1 };
   if (viewName === 'rotation') {
@@ -227,11 +236,14 @@ async function handleSelectMenuInteraction(interaction, store) {
   } else if (viewName === 'hours' || viewName === 'mvc') {
     const parsed = Number.parseInt(selectedValue, 10);
     options.days = Number.isNaN(parsed) ? 0 : parsed;
-  } else if (viewName === 'topmsg') {
-    const [subView, period, inspectUserId] = selectedValue.split(':');
-    options.subView = subView || 'members';
-    options.period = period || 'all';
-    options.inspectUserId = inspectUserId || null;
+  } else if (viewName === 'xp' || viewName === 'topmsg') {
+    if (selectedValue.startsWith('member:')) {
+      const [, inspectUserId] = selectedValue.split(':');
+      options.subView = 'member';
+      options.inspectUserId = inspectUserId || null;
+    } else {
+      options.subView = 'leaderboard';
+    }
   }
 
   const payload = await renderViewPayload({ viewName, store, interaction, targetUser, options });
@@ -250,7 +262,7 @@ async function handleDirectMessage(message, store) {
   }
 
   const keyword = (message.content || '').trim().toLowerCase().replace(/^[!/]+/, '').split(/\s+/)[0];
-  const supported = new Set(['status', 'recent', 'rotation', 'hours', 'recvc', 'mvc', 'topmsg']);
+  const supported = new Set(['status', 'recent', 'rotation', 'hours', 'recvc', 'mvc', 'xp', 'topmsg']);
   if (supported.has(keyword)) {
     const fakeInteraction = {
       guildId: null,

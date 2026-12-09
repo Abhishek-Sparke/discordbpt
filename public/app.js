@@ -42,10 +42,16 @@ const COMMANDS_CATALOG = [
     usage: '/mvc [user] [server]',
   },
   {
-    name: '/topmsg',
-    scope: 'Server & DM',
-    desc: 'Show your tracked message count and the linked players message leaderboard.',
-    usage: '/topmsg [user]',
+    name: '/xp',
+    scope: 'Server Only',
+    desc: 'Show the server XP Leaderboard with levels, medals, current EXP, and full page navigation.',
+    usage: '/xp [user]',
+  },
+  {
+    name: '/xpsettings',
+    scope: 'Server Admin',
+    desc: 'Configure level-up announcement channel, XP reward range, cooldown, and toggle announcements.',
+    usage: '/xpsettings [channel] [announcements] [min_xp] [max_xp] [cooldown]',
   },
   {
     name: '/unlink',
@@ -479,10 +485,10 @@ function renderLeaderboards(data) {
             (m, i) => `
           <div class="list-row">
             <div class="list-row-main">
-              <div class="list-row-title">${i + 1}. ${escapeHtml(m.display_name || m.username || m.user_id)}${m.level > 0 ? ` · Lvl ${m.level}` : ''}</div>
-              <div class="list-row-sub">Last: ${escapeHtml(formatDateTime(m.last_message_at))}</div>
+              <div class="list-row-title">${i + 1}. ${escapeHtml(m.display_name || m.username || m.user_id)} · Lvl ${m.level || 0}</div>
+              <div class="list-row-sub">EXP: ${(m.total_xp || 0).toLocaleString()} / ${(m.next_level_xp || 35).toLocaleString()}</div>
             </div>
-            <span class="list-row-metric">${m.message_count.toLocaleString()} msgs</span>
+            <span class="list-row-metric">Lvl ${m.level || 0}</span>
           </div>`
           )
           .join('')

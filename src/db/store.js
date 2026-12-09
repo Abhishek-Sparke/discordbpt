@@ -1,5 +1,5 @@
 const { isDesktopApplication } = require('../trackers/pcGameDetector');
-const { computeLevelProgress } = require('../utils/levels');
+const { computeLevelProgress, rollRandomXp } = require('../utils/levels');
 
 const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const CACHE_TTL_MS = 10 * 1000;
@@ -257,14 +257,19 @@ function createStore(db) {
       webhooksEnabled = false,
       xpEnabled = true,
       xpCooldownSeconds = 60,
+      xpMin = 15,
+      xpMax = 25,
+      levelUpChannelId = null,
+      announcementsEnabled = true,
       now = Date.now(),
     } = {}
   ) {
     if (!guildId || guildId === 'DM') return null;
     await run(
       `INSERT OR IGNORE INTO guild_message_settings
-       (guild_id, platform, tracking_enabled, webhooks_enabled, xp_enabled, xp_cooldown_seconds, tracking_started_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+       (guild_id, platform, tracking_enabled, webhooks_enabled, xp_enabled, xp_cooldown_seconds,
+        xp_min, xp_max, level_up_channel_id, announcements_enabled, tracking_started_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         guildId,
         platform,
@@ -272,6 +277,10 @@ function createStore(db) {
         webhooksEnabled ? 1 : 0,
         xpEnabled ? 1 : 0,
         xpCooldownSeconds,
+        xpMin,
+        xpMax,
+        levelUpChannelId,
+        announcementsEnabled ? 1 : 0,
         now,
         now,
       ]
@@ -282,12 +291,15 @@ function createStore(db) {
   async function getGuildMessageSettings(guildId) {
     if (!guildId || guildId === 'DM') return null;
     const row = await queryOne(
-      `SELECT guild_id, platform, tracking_enabled, webhooks_enabled, xp_enabled, xp_cooldown_seconds, tracking_started_at, updated_at
+      `SELECT guild_id, platform, tracking_enabled, webhooks_enabled, xp_enabled, xp_cooldown_seconds,
+              xp_min, xp_max, level_up_channel_id, announcements_enabled, tracking_started_at, updated_at
        FROM guild_message_settings
        WHERE guild_id = ?`,
       [guildId]
     );
     if (!row) return null;
+    const xpMin = Number(row.xp_min ?? 15);
+    const xpMax = Math.max(xpMin, Number(row.xp_max ?? 25));
     return {
       guildId: row.guild_id,
       platform: row.platform || 'discord',
@@ -295,9 +307,76 @@ function createStore(db) {
       webhooksEnabled: Number(row.webhooks_enabled) === 1,
       xpEnabled: Number(row.xp_enabled) === 1,
       xpCooldownSeconds: Number(row.xp_cooldown_seconds ?? 60),
+      xpMin,
+      xpMax,
+      levelUpChannelId: row.level_up_channel_id || null,
+      announcementsEnabled: Number(row.announcements_enabled ?? 1) === 1,
       trackingStartedAt: Number(row.tracking_started_at),
       updatedAt: Number(row.updated_at),
     };
+  }
+
+  async function updateGuildXpSettings(guildId, updates = {}) {
+    if (!guildId || guildId === 'DM') return null;
+    const now = updates.now || Date.now();
+    await initializeGuildMessageTracking(guildId, {
+      platform: updates.platform || 'discord',
+      now,
+    });
+    const current = await getGuildMessageSettings(guildId);
+
+    const nextXpEnabled =
+      updates.xpEnabled !== undefined ? Boolean(updates.xpEnabled) : current.xpEnabled;
+    const nextTrackingEnabled =
+      updates.trackingEnabled !== undefined ? Boolean(updates.trackingEnabled) : current.trackingEnabled;
+    const nextWebhooksEnabled =
+      updates.webhooksEnabled !== undefined ? Boolean(updates.webhooksEnabled) : current.webhooksEnabled;
+    const nextCooldown =
+      updates.xpCooldownSeconds !== undefined
+        ? Math.max(0, Math.floor(Number(updates.xpCooldownSeconds) || 0))
+        : current.xpCooldownSeconds;
+    const nextXpMin =
+      updates.xpMin !== undefined
+        ? Math.max(0, Math.floor(Number(updates.xpMin) || 0))
+        : current.xpMin;
+    const nextXpMax =
+      updates.xpMax !== undefined
+        ? Math.max(nextXpMin, Math.floor(Number(updates.xpMax) || 0))
+        : Math.max(nextXpMin, current.xpMax);
+    const nextChannelId =
+      updates.levelUpChannelId !== undefined ? updates.levelUpChannelId : current.levelUpChannelId;
+    const nextAnnouncementsEnabled =
+      updates.announcementsEnabled !== undefined
+        ? Boolean(updates.announcementsEnabled)
+        : current.announcementsEnabled;
+
+    await run(
+      `UPDATE guild_message_settings
+       SET tracking_enabled = ?,
+           webhooks_enabled = ?,
+           xp_enabled = ?,
+           xp_cooldown_seconds = ?,
+           xp_min = ?,
+           xp_max = ?,
+           level_up_channel_id = ?,
+           announcements_enabled = ?,
+           updated_at = ?
+       WHERE guild_id = ?`,
+      [
+        nextTrackingEnabled ? 1 : 0,
+        nextWebhooksEnabled ? 1 : 0,
+        nextXpEnabled ? 1 : 0,
+        nextCooldown,
+        nextXpMin,
+        nextXpMax,
+        nextChannelId,
+        nextAnnouncementsEnabled ? 1 : 0,
+        now,
+        guildId,
+      ]
+    );
+    invalidateCache(guildId);
+    return getGuildMessageSettings(guildId);
   }
 
   async function isUserLinked(userId) {
@@ -473,28 +552,59 @@ function createStore(db) {
     channelName = 'general',
     messageId = null,
     now = Date.now(),
-    xpEnabled = true,
-    xpCooldownMs = 60 * 1000,
-    xpAmount = 15,
+    xpEnabled = undefined,
+    xpCooldownMs = undefined,
+    xpMin = undefined,
+    xpMax = undefined,
+    xpAmount = undefined,
     platform = 'discord',
   }) {
     if (!guildId || guildId === 'DM' || !userId) {
-      return { counted: false };
+      return { counted: false, awardedXp: 0, leveledUp: false };
     }
 
     const dayKey = getDayKey(now);
     const weekKey = getWeekKey(now);
     const monthKey = getMonthKey(now);
-    let counted = false;
+    let result = {
+      counted: false,
+      awardedXp: 0,
+      leveledUp: false,
+      previousLevel: 0,
+      newLevel: 0,
+      totalXp: 0,
+      nextLevelTotalXp: 35,
+      settings: null,
+    };
 
     await withWriteTx(async (tx) => {
       await run(
         `INSERT OR IGNORE INTO guild_message_settings
-         (guild_id, platform, tracking_enabled, webhooks_enabled, xp_enabled, xp_cooldown_seconds, tracking_started_at, updated_at)
-         VALUES (?, ?, 1, 0, 1, 60, ?, ?)`,
+         (guild_id, platform, tracking_enabled, webhooks_enabled, xp_enabled, xp_cooldown_seconds,
+          xp_min, xp_max, level_up_channel_id, announcements_enabled, tracking_started_at, updated_at)
+         VALUES (?, ?, 1, 0, 1, 60, 15, 25, NULL, 1, ?, ?)`,
         [guildId, platform, now, now],
         tx
       );
+
+      const settingsRow = await queryOne(
+        `SELECT xp_enabled, xp_cooldown_seconds, xp_min, xp_max, level_up_channel_id, announcements_enabled
+         FROM guild_message_settings
+         WHERE guild_id = ?`,
+        [guildId],
+        tx
+      );
+      const effectiveSettings = {
+        xpEnabled: xpEnabled !== undefined ? Boolean(xpEnabled) : Number(settingsRow?.xp_enabled ?? 1) === 1,
+        xpCooldownMs:
+          xpCooldownMs !== undefined
+            ? Number(xpCooldownMs)
+            : Number(settingsRow?.xp_cooldown_seconds ?? 60) * 1000,
+        xpMin: xpMin !== undefined ? Number(xpMin) : Number(settingsRow?.xp_min ?? 15),
+        xpMax: xpMax !== undefined ? Number(xpMax) : Number(settingsRow?.xp_max ?? 25),
+        levelUpChannelId: settingsRow?.level_up_channel_id || null,
+        announcementsEnabled: Number(settingsRow?.announcements_enabled ?? 1) === 1,
+      };
 
       if (messageId) {
         const res = await run(
@@ -504,7 +614,7 @@ function createStore(db) {
           tx
         );
         if (Number(res.rowsAffected || 0) === 0) {
-          return; // Duplicate gateway replay — already counted
+          return; // Duplicate gateway replay — already processed
         }
       } else {
         await run(
@@ -515,47 +625,98 @@ function createStore(db) {
         );
       }
 
-      const existing = await queryOne(
-        `SELECT message_count, daily_count, weekly_count, monthly_count,
-                daily_key, weekly_key, monthly_key,
-                total_xp, level, last_xp_at, last_message_at,
-                username, display_name, avatar_url
-         FROM server_message_stats
-         WHERE guild_id = ? AND user_id = ?`,
-        [guildId, userId],
-        tx
-      );
+      const [existingStats, existingXp] = await Promise.all([
+        queryOne(
+          `SELECT message_count, daily_count, weekly_count, monthly_count,
+                  daily_key, weekly_key, monthly_key,
+                  total_xp, level, last_xp_at, last_message_at,
+                  username, display_name, avatar_url
+           FROM server_message_stats
+           WHERE guild_id = ? AND user_id = ?`,
+          [guildId, userId],
+          tx
+        ),
+        queryOne(
+          `SELECT total_xp, current_level, last_xp_awarded_at, created_at,
+                  username, display_name, avatar_url
+           FROM server_xp
+           WHERE guild_id = ? AND user_id = ?`,
+          [guildId, userId],
+          tx
+        ),
+      ]);
 
-      const nextDaily = existing && existing.daily_key === dayKey ? Number(existing.daily_count || 0) + 1 : 1;
-      const nextWeekly = existing && existing.weekly_key === weekKey ? Number(existing.weekly_count || 0) + 1 : 1;
-      const nextMonthly = existing && existing.monthly_key === monthKey ? Number(existing.monthly_count || 0) + 1 : 1;
-      const nextTotal = Number(existing?.message_count || 0) + 1;
+      const nextDaily = existingStats && existingStats.daily_key === dayKey ? Number(existingStats.daily_count || 0) + 1 : 1;
+      const nextWeekly = existingStats && existingStats.weekly_key === weekKey ? Number(existingStats.weekly_count || 0) + 1 : 1;
+      const nextMonthly = existingStats && existingStats.monthly_key === monthKey ? Number(existingStats.monthly_count || 0) + 1 : 1;
+      const nextTotal = Number(existingStats?.message_count || 0) + 1;
 
-      const prevXp = Number(existing?.total_xp || 0);
-      const prevLevel = Number(existing?.level || 0);
-      const prevLastXpAt = existing?.last_xp_at !== null && existing?.last_xp_at !== undefined
-        ? Number(existing.last_xp_at)
+      const prevXp = Number(existingXp?.total_xp ?? existingStats?.total_xp ?? 0);
+      const prevLevel = computeLevelProgress(prevXp).level;
+      const prevLastXpAtRaw = existingXp?.last_xp_awarded_at ?? existingStats?.last_xp_at ?? null;
+      const prevLastXpAt = prevLastXpAtRaw !== null && prevLastXpAtRaw !== undefined
+        ? Number(prevLastXpAtRaw)
         : null;
 
+      let awardedXp = 0;
       let nextXp = prevXp;
       let nextLevel = prevLevel;
       let nextLastXpAt = prevLastXpAt;
 
       const canAwardXp =
-        Boolean(xpEnabled) &&
-        xpAmount > 0 &&
-        (prevLastXpAt === null || now - prevLastXpAt >= xpCooldownMs);
+        effectiveSettings.xpEnabled &&
+        (prevLastXpAt === null || now - prevLastXpAt >= effectiveSettings.xpCooldownMs);
 
       if (canAwardXp) {
-        nextXp = prevXp + xpAmount;
-        nextLevel = computeLevelProgress(nextXp).level;
-        nextLastXpAt = now;
+        awardedXp =
+          xpAmount !== undefined && xpAmount !== null
+            ? Math.max(0, Math.floor(Number(xpAmount) || 0))
+            : rollRandomXp(effectiveSettings.xpMin, effectiveSettings.xpMax);
+        if (awardedXp > 0) {
+          nextXp = prevXp + awardedXp;
+          nextLevel = computeLevelProgress(nextXp).level;
+          nextLastXpAt = now;
+        }
       }
 
-      const nextUsername = username || existing?.username || null;
-      const nextDisplayName = displayName || existing?.display_name || nextUsername || null;
-      const nextAvatarUrl = avatarUrl || existing?.avatar_url || null;
-      const nextLastMessageAt = Math.max(Number(existing?.last_message_at || 0), now);
+      const progress = computeLevelProgress(nextXp);
+      const nextUsername = username || existingXp?.username || existingStats?.username || null;
+      const nextDisplayName =
+        displayName || existingXp?.display_name || existingStats?.display_name || nextUsername || null;
+      const nextAvatarUrl = avatarUrl || existingXp?.avatar_url || existingStats?.avatar_url || null;
+      const nextLastMessageAt = Math.max(Number(existingStats?.last_message_at || 0), now);
+      const createdAt = Number(existingXp?.created_at || now);
+
+      await run(
+        `INSERT INTO server_xp (
+          guild_id, user_id, platform, username, display_name, avatar_url,
+          total_xp, current_level, last_xp_awarded_at, created_at, updated_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(guild_id, user_id) DO UPDATE SET
+          platform = excluded.platform,
+          username = COALESCE(excluded.username, server_xp.username),
+          display_name = COALESCE(excluded.display_name, server_xp.display_name),
+          avatar_url = COALESCE(excluded.avatar_url, server_xp.avatar_url),
+          total_xp = excluded.total_xp,
+          current_level = excluded.current_level,
+          last_xp_awarded_at = excluded.last_xp_awarded_at,
+          updated_at = excluded.updated_at`,
+        [
+          guildId,
+          userId,
+          platform,
+          nextUsername,
+          nextDisplayName,
+          nextAvatarUrl,
+          nextXp,
+          nextLevel,
+          nextLastXpAt,
+          createdAt,
+          now,
+        ],
+        tx
+      );
 
       await run(
         `INSERT INTO server_message_stats (
@@ -613,12 +774,128 @@ function createStore(db) {
         [guildId, userId, now],
         tx
       );
-      counted = true;
+
+      result = {
+        counted: true,
+        awardedXp,
+        leveledUp: awardedXp > 0 && nextLevel > prevLevel,
+        previousLevel: prevLevel,
+        newLevel: nextLevel,
+        totalXp: nextXp,
+        nextLevelTotalXp: progress.nextLevelTotalXp,
+        progress,
+        settings: effectiveSettings,
+      };
     });
-    if (counted) {
+
+    if (result.counted) {
       invalidateCache(guildId);
     }
-    return { counted };
+    return result;
+  }
+
+  async function getXpLeaderboard(guildId, { platform = 'discord', limit = 1000 } = {}) {
+    if (!guildId || guildId === 'DM') {
+      return {
+        entries: [],
+        summary: {
+          totalMembers: 0,
+          totalXp: 0,
+          topMember: null,
+        },
+      };
+    }
+
+    const cacheKey = `xpLb:${platform}:${guildId}:${limit}`;
+    const cached = getCached(cacheKey);
+    if (cached) return cached;
+
+    const rows = await queryAll(
+      `SELECT sx.user_id, sx.total_xp, sx.current_level, sx.last_xp_awarded_at, sx.updated_at,
+              COALESCE(sx.username, lu.username) AS username,
+              COALESCE(sx.display_name, lu.display_name, sx.username, lu.username) AS display_name,
+              COALESCE(sx.avatar_url, lu.avatar_url) AS avatar_url
+       FROM server_xp sx
+       LEFT JOIN linked_users lu ON lu.user_id = sx.user_id
+       WHERE sx.guild_id = ? AND sx.platform = ?
+       ORDER BY sx.total_xp DESC, sx.updated_at ASC
+       LIMIT ?`,
+      [guildId, platform, limit]
+    );
+
+    let totalXpSum = 0;
+    const entries = rows.map((r, idx) => {
+      const totalXp = Number(r.total_xp || 0);
+      totalXpSum += totalXp;
+      const prog = computeLevelProgress(totalXp);
+      return {
+        rank: idx + 1,
+        userId: r.user_id,
+        username: r.username || null,
+        displayName: r.display_name || r.username || null,
+        avatarUrl: r.avatar_url || null,
+        totalXp,
+        level: prog.level,
+        currentLevelStartXp: prog.currentLevelStartXp,
+        nextLevelTotalXp: prog.nextLevelTotalXp,
+        currentLevelXp: prog.currentLevelXp,
+        neededXp: prog.neededXp,
+        progressPercent: prog.progressPercent,
+        lastXpAwardedAt: r.last_xp_awarded_at ? Number(r.last_xp_awarded_at) : null,
+      };
+    });
+
+    const data = {
+      entries,
+      summary: {
+        totalMembers: entries.length,
+        totalXp: totalXpSum,
+        topMember: entries[0] || null,
+      },
+    };
+    setCached(cacheKey, data);
+    return data;
+  }
+
+  async function getMemberXpStats(guildId, userId, { platform = 'discord' } = {}) {
+    if (!guildId || guildId === 'DM' || !userId) return null;
+    const lb = await getXpLeaderboard(guildId, { platform, limit: 10000 });
+    const entry = lb.entries.find((e) => e.userId === userId);
+    if (entry) {
+      return {
+        ...entry,
+        totalMembers: lb.summary.totalMembers,
+      };
+    }
+
+    const row = await queryOne(
+      `SELECT sx.user_id, sx.total_xp, sx.last_xp_awarded_at,
+              COALESCE(sx.username, lu.username) AS username,
+              COALESCE(sx.display_name, lu.display_name, sx.username, lu.username) AS display_name,
+              COALESCE(sx.avatar_url, lu.avatar_url) AS avatar_url
+       FROM server_xp sx
+       LEFT JOIN linked_users lu ON lu.user_id = sx.user_id
+       WHERE sx.guild_id = ? AND sx.user_id = ? AND sx.platform = ?`,
+      [guildId, userId, platform]
+    );
+    const totalXp = Number(row?.total_xp || 0);
+    const prog = computeLevelProgress(totalXp);
+    return {
+      rank: null,
+      totalMembers: lb.summary.totalMembers,
+      userId,
+      username: row?.username || null,
+      displayName: row?.display_name || row?.username || null,
+      avatarUrl: row?.avatar_url || null,
+      totalXp,
+      level: prog.level,
+      currentLevelStartXp: prog.currentLevelStartXp,
+      nextLevelTotalXp: prog.nextLevelTotalXp,
+      currentLevelXp: prog.currentLevelXp,
+      neededXp: prog.neededXp,
+      progressPercent: prog.progressPercent,
+      lastXpAwardedAt: row?.last_xp_awarded_at ? Number(row.last_xp_awarded_at) : null,
+    };
   }
 
   async function getUserMessageStats(guildId, userId) {
@@ -742,29 +1019,37 @@ function createStore(db) {
     };
   }
 
-  async function getTopMessagers(guildId, { limit = 10 } = {}) {
+  async function getTopMessagers(guildId, { limit = 10, platform = 'discord' } = {}) {
     if (!guildId || guildId === 'DM') {
       return [];
     }
     const rows = await queryAll(
-      `SELECT sms.user_id, sms.message_count, sms.total_xp, sms.level, sms.last_message_at,
-              COALESCE(sms.username, lu.username) AS username,
-              COALESCE(sms.display_name, lu.display_name, sms.username, lu.username, sms.user_id) AS display_name,
-              COALESCE(sms.avatar_url, lu.avatar_url) AS avatar_url
-       FROM server_message_stats sms
-       LEFT JOIN linked_users lu ON lu.user_id = sms.user_id
-       WHERE sms.guild_id = ? AND sms.message_count > 0
-       ORDER BY sms.message_count DESC, sms.last_message_at DESC
+      `SELECT sx.user_id, sx.total_xp, sx.current_level, sx.last_xp_awarded_at, sx.updated_at,
+              COALESCE(sms.message_count, 0) AS message_count,
+              COALESCE(sms.last_message_at, sx.updated_at) AS last_message_at,
+              COALESCE(sx.username, lu.username) AS username,
+              COALESCE(sx.display_name, lu.display_name, sx.username, lu.username, sx.user_id) AS display_name,
+              COALESCE(sx.avatar_url, lu.avatar_url) AS avatar_url
+       FROM server_xp sx
+       LEFT JOIN server_message_stats sms ON sms.guild_id = sx.guild_id AND sms.user_id = sx.user_id
+       LEFT JOIN linked_users lu ON lu.user_id = sx.user_id
+       WHERE sx.guild_id = ? AND sx.platform = ?
+       ORDER BY sx.total_xp DESC, sx.updated_at ASC
        LIMIT ?`,
-      [guildId, limit]
+      [guildId, platform, limit]
     );
-    return rows.map((r) => ({
-      ...r,
-      message_count: Number(r.message_count),
-      total_xp: Number(r.total_xp || 0),
-      level: computeLevelProgress(Number(r.total_xp || 0)).level,
-      last_message_at: Number(r.last_message_at),
-    }));
+    return rows.map((r) => {
+      const totalXp = Number(r.total_xp || 0);
+      const prog = computeLevelProgress(totalXp);
+      return {
+        ...r,
+        message_count: Number(r.message_count || 0),
+        total_xp: totalXp,
+        level: prog.level,
+        next_level_xp: prog.nextLevelTotalXp,
+        last_message_at: Number(r.last_message_at || r.updated_at || 0),
+      };
+    });
   }
 
   async function getRecentGames(guildId, userId, { limit = 50, now = Date.now() } = {}) {
@@ -2037,11 +2322,15 @@ function createStore(db) {
     listKnownGuilds,
     initializeGuildMessageTracking,
     getGuildMessageSettings,
+    updateGuildXpSettings,
     isUserLinked,
     syncUserGames,
     switchVcSession,
     flushAllActiveSessions,
     incrementMessageCount,
+    awardMessageXp: incrementMessageCount,
+    getXpLeaderboard,
+    getMemberXpStats,
     getUserMessageStats,
     getCurrentActivitySnapshot,
     getDashboardOverview,

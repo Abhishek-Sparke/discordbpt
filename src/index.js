@@ -48,7 +48,7 @@ async function main() {
       iconUrl: guild.iconURL({ size: 128 }) || null,
       memberCount: guild.memberCount || 0,
     });
-    await handleGuildMessageInit(guild, store);
+    await handleGuildMessageInit(guild, store, config);
   }
 
   client.once(Events.ClientReady, async (readyClient) => {

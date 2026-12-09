@@ -4,7 +4,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { ActivityType, MessageFlags } = require('discord.js');
+const { ActivityType, MessageFlags, PermissionFlagsBits } = require('discord.js');
 
 const { openDatabase } = require('../src/db/database');
 const { createStore } = require('../src/db/store');
@@ -18,6 +18,7 @@ const { handlePresenceUpdate } = require('../src/trackers/presenceTracker');
 const { handleVoiceStateUpdate } = require('../src/trackers/voiceTracker');
 const { handleMessageCreate, handleGuildMessageInit } = require('../src/trackers/messageTracker');
 const { formatDuration, formatHours, formatHourRange } = require('../src/utils/formatters');
+const { computeLevelProgress, totalXpForLevel, rollRandomXp } = require('../src/utils/levels');
 const { commandList, commandMap } = require('../src/commands');
 const {
   handleButtonInteraction,
@@ -55,6 +56,7 @@ function makeCommandInteraction({ commandName, user, guild = null, options = {},
     },
     options: {
       getUser: (k) => options[k] ?? null,
+      getChannel: (k) => options[k] ?? null,
       getInteger: (k) => (k in options ? options[k] : null),
       getString: (k) => options[k] ?? null,
       getBoolean: (k) => (k in options ? options[k] : null),
@@ -499,6 +501,7 @@ test('Phase 5 Scenarios 1-15: Server commands, 7 buttons, pagination, DM restric
   assert.match(recentJson.footer.text, /Page 1\/2/);
   assert.equal(recentCmd.getReply().components[0].components.length, 4);
   assert.equal(recentCmd.getReply().components[1].components.length, 3);
+  assert.equal(recentCmd.getReply().components[1].components[2].toJSON().label, 'XP Leaderboard');
 
   // Scenario 2: Click Status -> separates PC game from Desktop App (VS Code)
   const statusBtn = makeComponentInteraction({ customId: 'cmd:status:u1', user: alice, guild: guildA, ownerId: 'u1', client });
@@ -537,9 +540,9 @@ test('Phase 5 Scenarios 1-15: Server commands, 7 buttons, pagination, DM restric
   await handleButtonInteraction(mvcBtn, store);
   assert.match(mvcBtn.getUpdate().embeds[0].toJSON().title, /Most VC • Guild Alpha/);
 
-  // Scenario 8: Clicking Top Messages from ephemeral dashboard posts a PUBLIC message for everyone!
+  // Scenario 8: Clicking XP Leaderboard from ephemeral dashboard posts a PUBLIC message for everyone!
   const msgBtn = makeComponentInteraction({
-    customId: 'cmd:topmsg:u1',
+    customId: 'cmd:xp:u1',
     user: alice,
     guild: guildA,
     ownerId: 'u1',
@@ -549,22 +552,25 @@ test('Phase 5 Scenarios 1-15: Server commands, 7 buttons, pagination, DM restric
   await handleButtonInteraction(msgBtn, store);
   assert.equal(msgBtn.getUpdate(), null);
   assert.equal(msgBtn.getReply().flags, undefined);
-  assert.match(msgBtn.getReply().embeds[0].toJSON().title, /Top Messages • Guild Alpha/);
+  const xpEmbed = msgBtn.getReply().embeds[0].toJSON();
+  assert.equal(xpEmbed.title, 'Leaderboard');
+  assert.equal(xpEmbed.author.name, 'XP Leaderboard • Guild Alpha');
+  assert.match(xpEmbed.description, /Click here for the complete leaderboard/);
 
-  // Switching to channels view on the PUBLIC Top Messages card updates in-place publicly
+  // Selecting member rank on the PUBLIC XP Leaderboard card updates in-place publicly
   const msgChSel = makeComponentInteraction({
-    customId: 'sel:topmsg:u1',
+    customId: 'sel:xp:u1',
     user: alice,
     guild: guildA,
     ownerId: 'u1',
     isSourceEphemeral: false,
-    values: ['channels:all'],
+    values: ['member:u1'],
     client,
   });
   await handleSelectMenuInteraction(msgChSel, store);
-  assert.match(msgChSel.getUpdate().embeds[0].toJSON().title, /Top Channels • Guild Alpha/);
+  assert.match(msgChSel.getUpdate().embeds[0].toJSON().title, /XP Rank • alice/i);
 
-  // Clicking Status from a PUBLIC Top Messages card opens an EPHEMERAL view only for the clicker
+  // Clicking Status from a PUBLIC XP Leaderboard card opens an EPHEMERAL view only for the clicker
   const statusFromPublicBtn = makeComponentInteraction({
     customId: 'cmd:status:u1',
     user: alice,
@@ -577,11 +583,12 @@ test('Phase 5 Scenarios 1-15: Server commands, 7 buttons, pagination, DM restric
   assert.equal(statusFromPublicBtn.getUpdate(), null);
   assert.equal(statusFromPublicBtn.getReply().flags, MessageFlags.Ephemeral);
 
-  // Scenario 9: Unlinked user CAN access /topmsg publicly in server (and /hours ephemerally)
-  const unlinkedMsgCmd = makeCommandInteraction({ commandName: 'topmsg', user: unlinkedUser, guild: guildA, client });
-  await commandMap.get('topmsg').execute(unlinkedMsgCmd, store);
+  // Scenario 9: Unlinked user CAN access /xp publicly in server (and /hours ephemerally)
+  const unlinkedMsgCmd = makeCommandInteraction({ commandName: 'xp', user: unlinkedUser, guild: guildA, client });
+  await commandMap.get('xp').execute(unlinkedMsgCmd, store);
   assert.equal(unlinkedMsgCmd.getReply().flags, undefined);
-  assert.match(unlinkedMsgCmd.getReply().embeds[0].toJSON().title, /Top Messages • Guild Alpha/);
+  assert.equal(unlinkedMsgCmd.getReply().embeds[0].toJSON().title, 'Leaderboard');
+  assert.equal(unlinkedMsgCmd.getReply().embeds[0].toJSON().author.name, 'XP Leaderboard • Guild Alpha');
 
   const unlinkedHoursCmd = makeCommandInteraction({ commandName: 'hours', user: unlinkedUser, guild: guildA, client });
   await commandMap.get('hours').execute(unlinkedHoursCmd, store);
@@ -614,11 +621,11 @@ test('Phase 5 Scenarios 1-15: Server commands, 7 buttons, pagination, DM restric
     /Server voice analytics are only available inside a linked Discord server\./
   );
 
-  const dmMsgCmd = makeCommandInteraction({ commandName: 'topmsg', user: alice, guild: null, client });
-  await commandMap.get('topmsg').execute(dmMsgCmd, store);
+  const dmMsgCmd = makeCommandInteraction({ commandName: 'xp', user: alice, guild: null, client });
+  await commandMap.get('xp').execute(dmMsgCmd, store);
   assert.match(
     dmMsgCmd.getReply().embeds[0].toJSON().description,
-    /Top Messages is available inside a Discord server\./
+    /XP Leaderboard is only available inside a Discord server\./
   );
 
   // Scenario 15: Concurrent button click on non-topmsg view by another user returns ephemeral reply instead of overwriting
@@ -684,7 +691,8 @@ test('Formatters and slash command definitions are valid', () => {
     'hours',
     'recvc',
     'mvc',
-    'topmsg',
+    'xp',
+    'xpsettings',
     'profile',
   ]);
 });
@@ -821,212 +829,262 @@ test('Vercel serverless handler responds to /api/health', async () => {
   }
 });
 
-test('Top Messages Redesign: automatic unlinked tracking, XP cooldowns, guild isolation, pagination & restart persistence', async () => {
-  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'monitor-msg-'));
-  const dbFile = path.join(tempDir, 'restart-test.db');
+test('XP Leveling System & Leaderboard: formula, random XP, cooldowns, level-up channel, ranking by EXP, isolation & migrations', async () => {
+  // Progressive formula matches Arcane/AmariBot milestones
+  assert.equal(totalXpForLevel(0), 0);
+  assert.equal(totalXpForLevel(1), 35);
+  const p43 = computeLevelProgress(35889);
+  assert.equal(p43.level, 43);
+  assert.equal(p43.nextLevelTotalXp, 37015);
+  const p28 = computeLevelProgress(14816);
+  assert.equal(p28.level, 28);
+  assert.equal(p28.nextLevelTotalXp, 15715);
+  const p26 = computeLevelProgress(13224);
+  assert.equal(p26.level, 26);
+  assert.equal(p26.nextLevelTotalXp, 13555);
+
+  // Random XP rewards always remain inside [15, 25]
+  for (let i = 0; i < 40; i += 1) {
+    const rolled = rollRandomXp(15, 25);
+    assert.ok(rolled >= 15 && rolled <= 25, `Unexpected roll ${rolled}`);
+  }
+
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'monitor-xp-'));
+  const dbFile = path.join(tempDir, 'xp-test.db');
 
   try {
     let db = await openDatabase(dbFile);
     let store = createStore(db);
 
-    const guildOne = { id: 'srv_one', name: 'Arcade Realm', iconURL: () => null };
-    const guildTwo = { id: 'srv_two', name: 'Chill Lounge', iconURL: () => null };
+    const announcements = [];
+    const levelChannel = {
+      id: 'ch_levels',
+      send: async (payload) => {
+        announcements.push(payload);
+      },
+    };
+    const guildOne = {
+      id: 'xp_srv_1',
+      name: 'Valor Realm',
+      iconURL: () => null,
+      channels: {
+        cache: new Map([['ch_levels', levelChannel]]),
+        fetch: async (id) => (id === 'ch_levels' ? levelChannel : null),
+      },
+    };
+    const guildTwo = {
+      id: 'xp_srv_2',
+      name: 'Indie Cafe',
+      iconURL: () => null,
+      channels: { cache: new Map(), fetch: async () => null },
+    };
 
-    // 1. Bot joins a new server -> automatically initializes message tracking
-    const settings = await handleGuildMessageInit(guildOne, store);
-    assert.equal(settings.guildId, 'srv_one');
-    assert.equal(settings.trackingEnabled, true);
-
-    const t0 = Date.now() - 120 * 1000;
-    const config = { messageXpEnabled: true, messageXpCooldownSeconds: 60, messageXpAmount: 20 };
-
-    // 2-6. Unlinked members send messages without /link -> counts & XP update and appear on leaderboard
-    const unlinkedAlice = makeUser('m_alice', 'unlinked_alice');
-    const unlinkedBob = makeUser('m_bob', 'unlinked_bob');
+    const unlinkedAlice = makeUser('xp_alice', 'alice_xp');
+    const unlinkedBob = makeUser('xp_bob', 'bob_xp');
     const fakeClient = {
       user: { id: 'bot_monitor' },
       users: { cache: new Map(), fetch: async () => null },
     };
 
+    // Admin configures level-up channel, announcements, XP range & cooldown via /xpsettings
+    const adminCmd = makeCommandInteraction({
+      commandName: 'xpsettings',
+      user: unlinkedAlice,
+      guild: guildOne,
+      client: fakeClient,
+      options: {
+        channel: levelChannel,
+        announcements: true,
+        min_xp: 20,
+        max_xp: 25,
+        cooldown: 60,
+        enabled: true,
+      },
+    });
+    adminCmd.memberPermissions = { has: (perm) => perm === PermissionFlagsBits.ManageGuild };
+    await commandMap.get('xpsettings').execute(adminCmd, store);
+    assert.equal(adminCmd.getReply().flags, MessageFlags.Ephemeral);
+    assert.match(adminCmd.getReply().embeds[0].toJSON().description, /20 – 25 XP/);
+    assert.match(adminCmd.getReply().embeds[0].toJSON().description, /<#ch_levels>/);
+
+    const t0 = Date.now() - 300 * 1000;
+
+    // Bob spams 5 messages within 15 seconds (only 1st earns XP -> high message count, low XP)
+    for (let i = 0; i < 5; i += 1) {
+      await handleMessageCreate(
+        {
+          id: `bob_spam_${i}`,
+          guild: guildOne,
+          client: fakeClient,
+          channel: { id: 'ch_main', name: 'general' },
+          author: unlinkedBob,
+          member: { displayName: 'Bob Spammer' },
+          system: false,
+          createdTimestamp: t0 + i * 3000,
+        },
+        store,
+        { xpAmount: 20 }
+      );
+    }
+
+    // Alice sends 2 eligible messages 65s apart -> earns 20 + 20 = 40 EXP (crosses Level 1 threshold 35!)
     await handleMessageCreate(
       {
-        id: 'ev1',
+        id: 'alice_m1',
         guild: guildOne,
         client: fakeClient,
         channel: { id: 'ch_main', name: 'general' },
         author: unlinkedAlice,
-        member: { displayName: 'Alice Gamer' },
+        member: { displayName: 'Alice Champ' },
         system: false,
         createdTimestamp: t0,
       },
       store,
-      config
+      { xpAmount: 20 }
     );
-    // Spam message 10s later (inside 60s XP cooldown): message count increases to 2, XP stays at 20
+    // Duplicate gateway event must NOT award extra XP or emit level-up
     await handleMessageCreate(
       {
-        id: 'ev2',
+        id: 'alice_m2',
         guild: guildOne,
         client: fakeClient,
         channel: { id: 'ch_main', name: 'general' },
         author: unlinkedAlice,
-        member: { displayName: 'Alice Gamer' },
+        member: { displayName: 'Alice Champ' },
         system: false,
-        createdTimestamp: t0 + 10 * 1000,
+        createdTimestamp: t0 + 65 * 1000,
       },
       store,
-      config
+      { xpAmount: 20 }
     );
-    // Message 70s later (past cooldown): count = 3, XP = 40
     await handleMessageCreate(
       {
-        id: 'ev3',
+        id: 'alice_m2',
         guild: guildOne,
         client: fakeClient,
         channel: { id: 'ch_main', name: 'general' },
         author: unlinkedAlice,
-        member: { displayName: 'Alice Gamer' },
+        member: { displayName: 'Alice Champ' },
         system: false,
-        createdTimestamp: t0 + 70 * 1000,
+        createdTimestamp: t0 + 65 * 1000,
       },
       store,
-      config
-    );
-    // Another unlinked member sends a message
-    await handleMessageCreate(
-      {
-        id: 'ev4',
-        guild: guildOne,
-        client: fakeClient,
-        channel: { id: 'ch_main', name: 'general' },
-        author: unlinkedBob,
-        member: { displayName: 'Bob Chat' },
-        system: false,
-        createdTimestamp: t0 + 80 * 1000,
-      },
-      store,
-      config
-    );
-    // Bot message excluded
-    await handleMessageCreate(
-      {
-        id: 'ev_bot',
-        guild: guildOne,
-        client: fakeClient,
-        channel: { id: 'ch_main', name: 'general' },
-        author: { id: 'some_bot', username: 'HelperBot', bot: true },
-        system: false,
-        createdTimestamp: t0 + 85 * 1000,
-      },
-      store,
-      config
+      { xpAmount: 20 }
     );
 
-    // Neither Alice nor Bob called /link
-    assert.equal(await store.isUserLinked('m_alice'), false);
-    assert.equal(await store.isUserLinked('m_bob'), false);
+    // Level-up announcement fired ONCE for Alice reaching Level 1
+    assert.equal(announcements.length, 1);
+    assert.match(announcements[0].content, /<@xp_alice>/);
+    assert.match(announcements[0].content, /Level 1/);
 
-    const statsAlice = await store.getUserMessageStats('srv_one', 'm_alice');
-    assert.equal(statsAlice.message_count, 3);
-    assert.equal(statsAlice.total_xp, 40); // Anti-spam cooldown prevented 3rd XP award
+    // Ranking MUST be by total EXP (Alice: 2 msgs / 40 EXP > Bob: 5 msgs / 20 EXP)
+    const lb1 = await store.getXpLeaderboard('xp_srv_1');
+    assert.equal(lb1.entries[0].userId, 'xp_alice');
+    assert.equal(lb1.entries[0].totalXp, 40);
+    assert.equal(lb1.entries[0].level, 1);
+    assert.equal(lb1.entries[1].userId, 'xp_bob');
+    assert.equal(lb1.entries[1].totalXp, 20);
+    assert.equal(lb1.entries[1].level, 0);
 
-    // 7-8. Alice sends messages in a second guild -> isolated per guild
-    await handleGuildMessageInit(guildTwo, store);
+    // Server isolation & Discord vs Micup platform isolation
     await handleMessageCreate(
       {
-        id: 'ev_g2_1',
+        id: 'alice_srv2',
         guild: guildTwo,
         client: fakeClient,
-        channel: { id: 'ch_two', name: 'lobby' },
+        channel: { id: 'ch_cafe', name: 'cafe' },
         author: unlinkedAlice,
-        member: { displayName: 'Alice Gamer' },
+        member: { displayName: 'Alice Champ' },
         system: false,
         createdTimestamp: t0 + 90 * 1000,
       },
       store,
-      config
+      { xpAmount: 15 }
     );
+    await store.awardMessageXp({
+      guildId: 'xp_srv_1',
+      userId: 'micup_u1',
+      username: 'MicupPlayer',
+      platform: 'micup',
+      xpAmount: 500,
+      now: t0,
+    });
+    const lb2 = await store.getXpLeaderboard('xp_srv_2');
+    assert.equal(lb2.entries.length, 1);
+    assert.equal(lb2.entries[0].totalXp, 15);
+    const lbMicup = await store.getXpLeaderboard('xp_srv_1', { platform: 'micup' });
+    assert.equal(lbMicup.entries.length, 1);
+    assert.equal(lb1.entries.some((e) => e.userId === 'micup_u1'), false);
 
-    const g1Analytics = await store.getTopMessagesAnalytics('srv_one');
-    const g2Analytics = await store.getTopMessagesAnalytics('srv_two');
-    assert.equal(g1Analytics.summary.totalMessages, 4);
-    assert.equal(g1Analytics.summary.totalMembers, 2);
-    assert.equal(g1Analytics.leaderboard[0].userId, 'm_alice');
-    assert.equal(g1Analytics.leaderboard[0].messageCount, 3);
-    assert.equal(g2Analytics.summary.totalMessages, 1);
-    assert.equal(g2Analytics.summary.totalMembers, 1);
-
-    // 10-11. Multiple unlinked users add up to 12 members -> pagination works across pages
+    // Add 10 more members -> 12 total -> test Arcane/AmariBot embed + First/Prev/Next/Last/Refresh buttons
     for (let i = 1; i <= 10; i += 1) {
       await handleMessageCreate(
         {
-          id: `ev_extra_${i}`,
+          id: `xp_extra_${i}`,
           guild: guildOne,
           client: fakeClient,
           channel: { id: 'ch_main', name: 'general' },
-          author: { id: `m_extra_${i}`, username: `member${i}`, bot: false, displayAvatarURL: () => null },
-          member: { displayName: `Member ${i}` },
+          author: { id: `xp_u_${i}`, username: `ranker${i}`, bot: false, displayAvatarURL: () => null },
+          member: { displayName: `Ranker ${i}` },
           system: false,
           createdTimestamp: t0 + i * 100,
         },
         store,
-        config
+        { xpAmount: 25 - i }
       );
     }
 
-    const page1Cmd = makeCommandInteraction({ commandName: 'topmsg', user: unlinkedBob, guild: guildOne, client: fakeClient });
-    await commandMap.get('topmsg').execute(page1Cmd, store);
-    const p1Reply = page1Cmd.getReply();
-    assert.equal(p1Reply.flags, undefined); // Public to server
-    const p1Embed = p1Reply.embeds[0].toJSON();
-    assert.equal(p1Embed.title, 'Top Messages • Arcade Realm');
-    assert.match(p1Embed.description, /Alice Gamer.*\*\*3\*\* messages/);
-    assert.match(p1Embed.footer.text, /Page 1\/2/);
+    const xpCmd = makeCommandInteraction({ commandName: 'xp', user: unlinkedBob, guild: guildOne, client: fakeClient });
+    await commandMap.get('xp').execute(xpCmd, store);
+    const xpReply = xpCmd.getReply();
+    assert.equal(xpReply.flags, undefined); // Public to all
+    assert.deepEqual(xpReply.allowedMentions, { parse: [] });
+    const embedJson = xpReply.embeds[0].toJSON();
+    assert.equal(embedJson.title, 'Leaderboard');
+    assert.equal(embedJson.author.name, 'XP Leaderboard • Valor Realm');
+    assert.match(embedJson.description, /Click here for the complete leaderboard/);
+    assert.match(embedJson.description, /🥇 <@xp_alice>\s+Level: \*\*1\*\*\s+EXP: \*\*40\*\* \/ \*\*55\*\*/);
+    assert.match(embedJson.description, /🥈 <@xp_u_1>/);
+    assert.match(embedJson.footer.text, /Page 1 \/ 2/);
+    // Pagination row has First, Previous, Next, Last, Refresh
+    assert.equal(xpReply.components[3].components.length, 5);
 
-    // Different user clicks Next ▶ -> works cleanly and produces Page 2/2
-    const nextBtn = makeComponentInteraction({
-      customId: 'pg:topmsg:m_bob:2:members:all:next',
+    const lastBtn = makeComponentInteraction({
+      customId: 'pg:xp:xp_bob:2:leaderboard:0:last',
       user: unlinkedAlice,
       guild: guildOne,
-      ownerId: 'm_bob',
+      ownerId: 'xp_bob',
       isSourceEphemeral: false,
       client: fakeClient,
     });
-    await handleButtonInteraction(nextBtn, store);
-    const nextPayload = nextBtn.getReply() || nextBtn.getUpdate();
-    assert.match(nextPayload.embeds[0].toJSON().footer.text, /Page 2\/2/);
+    await handleButtonInteraction(lastBtn, store);
+    const lastPayload = lastBtn.getReply() || lastBtn.getUpdate();
+    assert.match(lastPayload.embeds[0].toJSON().footer.text, /Page 2 \/ 2/);
 
-    // 12. DM restriction
-    const dmCmd = makeCommandInteraction({ commandName: 'topmsg', user: unlinkedAlice, guild: null, client: fakeClient });
-    await commandMap.get('topmsg').execute(dmCmd, store);
+    // DM restriction exact text
+    const dmXpCmd = makeCommandInteraction({ commandName: 'xp', user: unlinkedAlice, guild: null, client: fakeClient });
+    await commandMap.get('xp').execute(dmXpCmd, store);
     assert.match(
-      dmCmd.getReply().embeds[0].toJSON().description,
-      /^Top Messages is available inside a Discord server\.$/
+      dmXpCmd.getReply().embeds[0].toJSON().description,
+      /^XP Leaderboard is only available inside a Discord server\.$/
     );
 
-    // 13. Bot restarts without losing statistics
-    db.close();
-    db = await openDatabase(dbFile);
-    store = createStore(db);
-    const afterRestart = await store.getTopMessagesAnalytics('srv_one');
-    assert.equal(afterRestart.summary.totalMessages, 14);
-    assert.equal(afterRestart.summary.totalMembers, 12);
-    assert.equal(afterRestart.leaderboard[0].userId, 'm_alice');
-    assert.equal(afterRestart.leaderboard[0].totalXp, 40);
-
-    // 14. Legacy message_counts safe migration preserves counts without fabricating XP/levels
+    // Safe migration from legacy server_message_stats (0 XP stays 0, existing XP preserved) & restart persistence
     await db.execute({
-      sql: `INSERT OR IGNORE INTO message_counts (guild_id, user_id, message_count, last_message_at)
-            VALUES (?, ?, ?, ?)`,
-      args: ['srv_one', 'legacy_user', 250, t0],
+      sql: `INSERT OR IGNORE INTO server_message_stats (
+              guild_id, user_id, username, display_name, message_count, total_xp, level, last_message_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      args: ['xp_srv_1', 'migrated_xp_user', 'oldxp', 'Old XP User', 500, 120, 4, t0, t0],
     });
     db.close();
     db = await openDatabase(dbFile);
     store = createStore(db);
-    const legacyMigrated = await store.getUserMessageStats('srv_one', 'legacy_user');
-    assert.equal(legacyMigrated.message_count, 250);
-    assert.equal(legacyMigrated.total_xp, 0);
-    assert.equal(legacyMigrated.level, 0);
+
+    const migratedStats = await store.getMemberXpStats('xp_srv_1', 'migrated_xp_user');
+    assert.equal(migratedStats.totalXp, 120);
+    assert.equal(migratedStats.level, 3); // 20*(3-1)^2 + 35 = 115 <= 120 < 215
+    const afterRestart = await store.getXpLeaderboard('xp_srv_1');
+    assert.equal(afterRestart.summary.totalMembers, 13);
 
     db.close();
   } finally {
