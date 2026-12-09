@@ -1,5 +1,5 @@
 const { SlashCommandBuilder } = require('discord.js');
-const { resolveLinkedTarget } = require('./helpers');
+const { resolveLinkedTarget, replyPrivateInGuild } = require('./helpers');
 const { buildProfilePayload } = require('../utils/views');
 
 module.exports = {
@@ -13,6 +13,9 @@ module.exports = {
     const targetUser = await resolveLinkedTarget(interaction, store);
     if (!targetUser) return;
 
-    await interaction.reply(await buildProfilePayload(store, interaction.guildId, targetUser));
+    await replyPrivateInGuild(
+      interaction,
+      await buildProfilePayload(store, interaction.guildId, targetUser)
+    );
   },
 };

@@ -1,5 +1,5 @@
 const { SlashCommandBuilder } = require('discord.js');
-const { resolveLinkedTarget } = require('./helpers');
+const { resolveLinkedTarget, replyPrivateInGuild } = require('./helpers');
 const { buildRecentVcPayload } = require('../utils/views');
 
 module.exports = {
@@ -17,7 +17,8 @@ module.exports = {
     if (!targetUser) return;
 
     const page = interaction.options.getInteger('page') || 1;
-    await interaction.reply(
+    await replyPrivateInGuild(
+      interaction,
       await buildRecentVcPayload(store, interaction.guildId, targetUser, { page, pageSize: 5 })
     );
   },

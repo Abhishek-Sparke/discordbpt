@@ -1,5 +1,6 @@
 const { SlashCommandBuilder } = require('discord.js');
 const { buildMostVcPayload } = require('../utils/views');
+const { replyPrivateInGuild } = require('./helpers');
 
 module.exports = {
   data: new SlashCommandBuilder()
@@ -28,7 +29,8 @@ module.exports = {
     const daysOpt = interaction.options.getInteger('days');
     const days = daysOpt === null ? 0 : daysOpt;
 
-    await interaction.reply(
+    await replyPrivateInGuild(
+      interaction,
       await buildMostVcPayload(store, interaction.guildId, targetUser, {
         days,
         page: 1,

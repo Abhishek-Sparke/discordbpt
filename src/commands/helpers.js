@@ -1,3 +1,4 @@
+const { MessageFlags } = require('discord.js');
 const { buildUnlinkedNotice } = require('../utils/views');
 
 /**
@@ -45,7 +46,19 @@ async function resolveGuildMember(client, guild, userId) {
   return fallback;
 }
 
+/**
+ * Sends an ephemeral reply inside servers so private views are only visible to the requester,
+ * while replying normally in DMs.
+ */
+function replyPrivateInGuild(interaction, payload) {
+  if (interaction.guildId) {
+    return interaction.reply({ ...payload, flags: MessageFlags.Ephemeral });
+  }
+  return interaction.reply(payload);
+}
+
 module.exports = {
   resolveLinkedTarget,
   resolveGuildMember,
+  replyPrivateInGuild,
 };

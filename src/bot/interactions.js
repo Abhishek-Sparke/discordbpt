@@ -1,5 +1,5 @@
 const { MessageFlags } = require('discord.js');
-const { resolveGuildMember } = require('../commands/helpers');
+const { resolveGuildMember, replyPrivateInGuild } = require('../commands/helpers');
 const { performLink } = require('../commands/link');
 const {
   buildUnlinkedNotice,
@@ -103,12 +103,34 @@ async function resolveInteractiveTargetAndAuth(interaction, store, viewName, tar
   return targetUser;
 }
 
-async function respondToComponent(interaction, targetUserId, payload) {
+async function respondToComponent(interaction, viewName, targetUserId, payload) {
   const originalOwnerId = interaction.message?.interactionMetadata?.user?.id || null;
-  const canEditInPlace =
-    interaction.user.id === targetUserId || interaction.user.id === originalOwnerId;
+  const isOwner = interaction.user.id === targetUserId || interaction.user.id === originalOwnerId;
+  const isGuild = Boolean(interaction.guildId);
+  const isSourceEphemeral = Boolean(interaction.message?.flags?.has?.(MessageFlags.Ephemeral));
 
-  if (canEditInPlace) {
+  // In DMs, update in-place for owner or reply normally.
+  if (!isGuild) {
+    if (isOwner) {
+      await interaction.update(payload);
+    } else {
+      await interaction.reply(payload);
+    }
+    return;
+  }
+
+  // Only Top Messages appears publicly to everyone in the server.
+  if (viewName === 'topmsg') {
+    if (!isSourceEphemeral && isOwner) {
+      await interaction.update(payload);
+    } else {
+      await interaction.reply(payload);
+    }
+    return;
+  }
+
+  // All other views are strictly private (ephemeral) to the user inside a server.
+  if (isSourceEphemeral && isOwner) {
     await interaction.update(payload);
   } else {
     await interaction.reply({ ...payload, flags: MessageFlags.Ephemeral });
@@ -118,7 +140,7 @@ async function respondToComponent(interaction, targetUserId, payload) {
 async function handleButtonInteraction(interaction, store) {
   if (interaction.customId === 'action:link_self') {
     const payload = await performLink(interaction, store);
-    await interaction.reply(payload);
+    await replyPrivateInGuild(interaction, payload);
     return;
   }
 
@@ -134,7 +156,7 @@ async function handleButtonInteraction(interaction, store) {
 
     const payload = await renderViewPayload({ viewName, store, interaction, targetUser });
     if (!payload) return;
-    await respondToComponent(interaction, targetUserId, payload);
+    await respondToComponent(interaction, viewName, targetUserId, payload);
     return;
   }
 
@@ -164,7 +186,7 @@ async function handleButtonInteraction(interaction, store) {
 
     const payload = await renderViewPayload({ viewName, store, interaction, targetUser, options });
     if (!payload) return;
-    await respondToComponent(interaction, targetUserId, payload);
+    await respondToComponent(interaction, viewName, targetUserId, payload);
   }
 }
 
@@ -199,7 +221,7 @@ async function handleSelectMenuInteraction(interaction, store) {
 
   const payload = await renderViewPayload({ viewName, store, interaction, targetUser, options });
   if (!payload) return;
-  await respondToComponent(interaction, targetUserId, payload);
+  await respondToComponent(interaction, viewName, targetUserId, payload);
 }
 
 async function handleDirectMessage(message, store) {

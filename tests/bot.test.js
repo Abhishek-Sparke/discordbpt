@@ -69,6 +69,7 @@ function makeComponentInteraction({
   guild = null,
   values = [],
   ownerId = null,
+  isSourceEphemeral = true,
   client = null,
 }) {
   let replyPayload = null;
@@ -79,7 +80,10 @@ function makeComponentInteraction({
     values,
     guild,
     guildId: guild ? guild.id : null,
-    message: { interactionMetadata: ownerId ? { user: { id: ownerId } } : null },
+    message: {
+      flags: { has: (flag) => isSourceEphemeral && flag === MessageFlags.Ephemeral },
+      interactionMetadata: ownerId ? { user: { id: ownerId } } : null,
+    },
     client: client || {
       guilds: { cache: new Map(guild ? [[guild.id, guild]] : []) },
       users: { fetch: async (id) => makeUser(id, `user_${id}`) },
@@ -431,9 +435,10 @@ test('Phase 5 Scenarios 1-15: Server commands, 7 buttons, pagination, DM restric
     users: { fetch: async (id) => (id === 'u1' ? alice : makeUser(id, `u_${id}`)) },
   };
 
-  // Scenario 1: /recent in a server shows 5 per page and preserves 7 main buttons
+  // Scenario 1: /recent in a server is ephemeral (user-only) and preserves 7 main buttons
   const recentCmd = makeCommandInteraction({ commandName: 'recent', user: alice, guild: guildA, client });
   await commandMap.get('recent').execute(recentCmd, store);
+  assert.equal(recentCmd.getReply().flags, MessageFlags.Ephemeral);
   const recentJson = recentCmd.getReply().embeds[0].toJSON();
   assert.equal(recentJson.title, 'Recent PC Games • alice');
   assert.match(recentJson.footer.text, /Page 1\/2/);
@@ -477,19 +482,55 @@ test('Phase 5 Scenarios 1-15: Server commands, 7 buttons, pagination, DM restric
   await handleButtonInteraction(mvcBtn, store);
   assert.match(mvcBtn.getUpdate().embeds[0].toJSON().title, /Most VC • Guild Alpha/);
 
-  // Scenario 8: Top Messages + switch to channels view + member view
-  const msgBtn = makeComponentInteraction({ customId: 'cmd:topmsg:u1', user: alice, guild: guildA, ownerId: 'u1', client });
+  // Scenario 8: Clicking Top Messages from ephemeral dashboard posts a PUBLIC message for everyone!
+  const msgBtn = makeComponentInteraction({
+    customId: 'cmd:topmsg:u1',
+    user: alice,
+    guild: guildA,
+    ownerId: 'u1',
+    isSourceEphemeral: true,
+    client,
+  });
   await handleButtonInteraction(msgBtn, store);
-  assert.match(msgBtn.getUpdate().embeds[0].toJSON().title, /Top Messages • Guild Alpha/);
+  assert.equal(msgBtn.getUpdate(), null);
+  assert.equal(msgBtn.getReply().flags, undefined);
+  assert.match(msgBtn.getReply().embeds[0].toJSON().title, /Top Messages • Guild Alpha/);
 
-  const msgChSel = makeComponentInteraction({ customId: 'sel:topmsg:u1', user: alice, guild: guildA, ownerId: 'u1', values: ['channels:all'], client });
+  // Switching to channels view on the PUBLIC Top Messages card updates in-place publicly
+  const msgChSel = makeComponentInteraction({
+    customId: 'sel:topmsg:u1',
+    user: alice,
+    guild: guildA,
+    ownerId: 'u1',
+    isSourceEphemeral: false,
+    values: ['channels:all'],
+    client,
+  });
   await handleSelectMenuInteraction(msgChSel, store);
   assert.match(msgChSel.getUpdate().embeds[0].toJSON().title, /Channel Analytics/);
 
-  // Scenario 9: Unlinked user CAN access server leaderboards (hours, mvc, topmsg)
+  // Clicking Status from a PUBLIC Top Messages card opens an EPHEMERAL view only for the clicker
+  const statusFromPublicBtn = makeComponentInteraction({
+    customId: 'cmd:status:u1',
+    user: alice,
+    guild: guildA,
+    ownerId: 'u1',
+    isSourceEphemeral: false,
+    client,
+  });
+  await handleButtonInteraction(statusFromPublicBtn, store);
+  assert.equal(statusFromPublicBtn.getUpdate(), null);
+  assert.equal(statusFromPublicBtn.getReply().flags, MessageFlags.Ephemeral);
+
+  // Scenario 9: Unlinked user CAN access /topmsg publicly in server (and /hours ephemerally)
   const unlinkedMsgCmd = makeCommandInteraction({ commandName: 'topmsg', user: unlinkedUser, guild: guildA, client });
   await commandMap.get('topmsg').execute(unlinkedMsgCmd, store);
+  assert.equal(unlinkedMsgCmd.getReply().flags, undefined);
   assert.match(unlinkedMsgCmd.getReply().embeds[0].toJSON().title, /Top Messages • Guild Alpha/);
+
+  const unlinkedHoursCmd = makeCommandInteraction({ commandName: 'hours', user: unlinkedUser, guild: guildA, client });
+  await commandMap.get('hours').execute(unlinkedHoursCmd, store);
+  assert.equal(unlinkedHoursCmd.getReply().flags, MessageFlags.Ephemeral);
 
   // Scenario 10: Guild Beta is completely isolated from Guild Alpha
   const guildBHoursCmd = makeCommandInteraction({ commandName: 'hours', user: alice, guild: guildB, client });
@@ -525,12 +566,13 @@ test('Phase 5 Scenarios 1-15: Server commands, 7 buttons, pagination, DM restric
     /Message analytics are only available inside a linked Discord server\./
   );
 
-  // Scenario 15: Concurrent button click by another user returns ephemeral reply instead of overwriting owner's card
+  // Scenario 15: Concurrent button click on non-topmsg view by another user returns ephemeral reply instead of overwriting
   const concurrentBtn = makeComponentInteraction({
-    customId: 'cmd:topmsg:u1',
+    customId: 'cmd:hours:u1',
     user: unlinkedUser,
     guild: guildA,
     ownerId: 'u1',
+    isSourceEphemeral: false,
     client,
   });
   await handleButtonInteraction(concurrentBtn, store);

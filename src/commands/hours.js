@@ -1,5 +1,6 @@
 const { SlashCommandBuilder } = require('discord.js');
 const { buildHoursPayload, buildUnlinkedNotice } = require('../utils/views');
+const { replyPrivateInGuild } = require('./helpers');
 
 module.exports = {
   data: new SlashCommandBuilder()
@@ -41,7 +42,8 @@ module.exports = {
     }
 
     const isTargetLinked = await store.isUserLinked(targetUser.id);
-    await interaction.reply(
+    await replyPrivateInGuild(
+      interaction,
       await buildHoursPayload(store, interaction.guildId, targetUser, {
         days,
         guildName: interaction.guild?.name || null,

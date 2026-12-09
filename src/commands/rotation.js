@@ -1,5 +1,5 @@
 const { SlashCommandBuilder } = require('discord.js');
-const { resolveLinkedTarget } = require('./helpers');
+const { resolveLinkedTarget, replyPrivateInGuild } = require('./helpers');
 const { buildRotationPayload } = require('../utils/views');
 
 module.exports = {
@@ -40,7 +40,8 @@ module.exports = {
     const days = daysOpt === null ? 30 : daysOpt;
     const sortBy = interaction.options.getString('sort') || 'sessions';
 
-    await interaction.reply(
+    await replyPrivateInGuild(
+      interaction,
       await buildRotationPayload(store, interaction.guildId, targetUser, { days, sortBy, page: 1 })
     );
   },

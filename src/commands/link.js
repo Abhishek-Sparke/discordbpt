@@ -1,6 +1,7 @@
 const { SlashCommandBuilder } = require('discord.js');
 const { extractPcGames } = require('../trackers/pcGameDetector');
 const { buildLinkSuccessPayload } = require('../utils/views');
+const { replyPrivateInGuild } = require('./helpers');
 
 /**
  * Links a Discord user, seeds any currently active PC game or VC session, and builds the action panel.
@@ -65,7 +66,7 @@ module.exports = {
   async execute(interaction, store) {
     const gamerTag = interaction.options.getString('gamertag');
     const payload = await performLink(interaction, store, gamerTag);
-    await interaction.reply(payload);
+    await replyPrivateInGuild(interaction, payload);
   },
   performLink,
 };
